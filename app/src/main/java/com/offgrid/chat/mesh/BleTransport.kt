@@ -1,0 +1,628 @@
+package com.offgrid.chat.mesh
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.ParcelUuid
+import android.os.SystemClock
+import android.util.Log
+import com.offgrid.chat.util.Hex
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+
+/**
+ * Bluetooth LE link layer.
+ *
+ * Every phone is both a GATT server (advertising our service) and a GATT client
+ * (scanning for others). To avoid two links per pair, only the phone with the
+ * larger 4-byte tag (taken from the advertisement) opens the connection. Once a
+ * link is up it is bidirectional: the client writes to the server's
+ * characteristic, the server notifies the client.
+ *
+ * Frames (whole [Packet]s) are split into chunks that fit the negotiated MTU.
+ * Chunk = 1 flag byte (bit0 = first, bit1 = last) + data.
+ *
+ * All state is touched on one handler thread; Bluetooth callbacks only post to it.
+ */
+@SuppressLint("MissingPermission")
+@Suppress("DEPRECATION")
+class BleTransport(
+    private val context: Context,
+    private val myId: ByteArray,
+    private val listener: Listener,
+) {
+    interface Listener {
+        fun onPeerUp(peer: String)
+        fun onPeerDown(peer: String)
+        fun onFrame(peer: String, frame: ByteArray)
+    }
+
+    private class Link(val address: String, val serverSide: Boolean) {
+        var gatt: BluetoothGatt? = null
+        var device: BluetoothDevice? = null
+        var remoteChar: BluetoothGattCharacteristic? = null
+        var tagHex: String? = null
+        var mtu = 23
+        var up = false
+        var discovering = false
+        var busy = false
+        var failures = 0
+        var retryPending = false
+        var timeout: Runnable? = null
+        val queue = ArrayDeque<ByteArray>()
+        val reassembly = ByteArrayOutputStream()
+    }
+
+    private val thread = HandlerThread("offgrid-ble").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+    private val myTag: ByteArray = myId.copyOf(TAG_SIZE)
+
+    private var gattServer: BluetoothGattServer? = null
+    private var serverChar: BluetoothGattCharacteristic? = null
+    private var running = false
+
+    private val links = HashMap<String, Link>()
+    private val connecting = HashMap<String, BluetoothGatt?>()
+    private val connectingTags = HashSet<String>()
+    private val lastAttempt = HashMap<String, Long>()
+
+    @Volatile
+    private var upPeers: Set<String> = emptySet()
+
+    /** Addresses of peers with a working link. Safe to call from any thread. */
+    fun peers(): Collection<String> = upPeers
+
+    fun isRunning(): Boolean = running
+
+    fun start() {
+        handler.post { startInternal() }
+    }
+
+    fun stop() {
+        handler.post { stopInternal() }
+    }
+
+    fun shutdown() {
+        handler.post {
+            stopInternal()
+            thread.quitSafely()
+        }
+    }
+
+    fun send(peer: String, frame: ByteArray) {
+        handler.post {
+            val link = links[peer]
+            if (link != null && link.up) enqueue(link, frame)
+        }
+    }
+
+    // ---------------------------------------------------------------- lifecycle
+
+    private fun startInternal() {
+        if (running) return
+        val adapter = manager.adapter ?: return
+        if (!adapter.isEnabled) return
+        running = true
+        try {
+            openServer()
+            startScan(adapter)
+        } catch (e: Exception) {
+            Log.e(TAG, "failed to start Bluetooth", e)
+            running = false
+        }
+    }
+
+    private fun stopInternal() {
+        if (!running) return
+        running = false
+        try {
+            manager.adapter?.bluetoothLeScanner?.stopScan(scanCallback)
+        } catch (e: Exception) {
+            Log.w(TAG, "stopScan", e)
+        }
+        try {
+            manager.adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
+        } catch (e: Exception) {
+            Log.w(TAG, "stopAdvertising", e)
+        }
+        for (link in links.values.toList()) closeLink(link)
+        for (gatt in connecting.values) {
+            try {
+                gatt?.close()
+            } catch (_: Exception) {
+            }
+        }
+        connecting.clear()
+        connectingTags.clear()
+        try {
+            gattServer?.close()
+        } catch (_: Exception) {
+        }
+        gattServer = null
+        serverChar = null
+        updatePeers()
+    }
+
+    // ---------------------------------------------------------------- server + advertising
+
+    private fun openServer() {
+        val server = manager.openGattServer(context, serverCallback) ?: return
+        val ch = BluetoothGattCharacteristic(
+            CHAR_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        ch.addDescriptor(
+            BluetoothGattDescriptor(
+                CCCD_UUID,
+                BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE,
+            ),
+        )
+        val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        service.addCharacteristic(ch)
+        gattServer = server
+        serverChar = ch
+        server.addService(service)
+    }
+
+    private fun startAdvertising() {
+        val advertiser = manager.adapter?.bluetoothLeAdvertiser
+        if (advertiser == null) {
+            Log.w(TAG, "BLE advertising is not supported on this phone")
+            return
+        }
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setConnectable(true)
+            .setTimeout(0)
+            .build()
+        // flags(3) + 128-bit uuid(18) + manufacturer data(2+2+4) = 29 bytes, fits in 31.
+        val data = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .addServiceUuid(ParcelUuid(SERVICE_UUID))
+            .addManufacturerData(MANUFACTURER_ID, myTag)
+            .build()
+        advertiser.startAdvertising(settings, data, advertiseCallback)
+    }
+
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartFailure(errorCode: Int) {
+            Log.w(TAG, "advertise failed: $errorCode")
+        }
+    }
+
+    private val serverCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+            handler.post { if (running) startAdvertising() }
+        }
+
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            val address = device.address
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                handler.post {
+                    if (!running) return@post
+                    if (links.size >= MAX_LINKS * 2) {
+                        gattServer?.cancelConnection(device)
+                    } else if (!links.containsKey(address)) {
+                        links[address] = Link(address, serverSide = true).also { it.device = device }
+                    }
+                }
+            } else {
+                handler.post { dropLink(address) }
+            }
+        }
+
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            handler.post { links[device.address]?.mtu = mtu }
+        }
+
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            descriptor: BluetoothGattDescriptor,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?,
+        ) {
+            if (responseNeeded) {
+                gattServer?.sendResponse(device, requestId, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 0, null)
+            }
+            if (descriptor.uuid == CCCD_UUID && value != null &&
+                value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            ) {
+                handler.post { links[device.address]?.let { markUp(it) } }
+            }
+        }
+
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?,
+        ) {
+            if (responseNeeded) {
+                gattServer?.sendResponse(device, requestId, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 0, null)
+            }
+            if (characteristic.uuid == CHAR_UUID && value != null) {
+                val copy = value.copyOf()
+                handler.post { links[device.address]?.let { receiveChunk(it, copy) } }
+            }
+        }
+
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            handler.post { links[device.address]?.let { sendCompleted(it) } }
+        }
+    }
+
+    // ---------------------------------------------------------------- scanning + client
+
+    private fun startScan(adapter: BluetoothAdapter) {
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            Log.w(TAG, "BLE scanner unavailable")
+            return
+        }
+        val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+        scanner.startScan(listOf(filter), settings, scanCallback)
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            handler.post { handleScanResult(result) }
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            handler.post { results.forEach { handleScanResult(it) } }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            Log.w(TAG, "scan failed: $errorCode")
+        }
+    }
+
+    private fun handleScanResult(result: ScanResult) {
+        if (!running) return
+        val tag = result.scanRecord?.getManufacturerSpecificData(MANUFACTURER_ID) ?: return
+        if (tag.size != TAG_SIZE) return
+        // Only the phone with the larger tag opens the connection.
+        if (Hex.compareUnsigned(myTag, tag) <= 0) return
+        val tagHex = Hex.encode(tag)
+        val address = result.device.address
+        if (links.containsKey(address) || connecting.containsKey(address)) return
+        if (connectingTags.contains(tagHex) || links.values.any { it.tagHex == tagHex }) return
+        val clientLinks = links.values.count { !it.serverSide } + connecting.size
+        if (clientLinks >= MAX_LINKS) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - (lastAttempt[address] ?: -RETRY_BACKOFF_MS) < RETRY_BACKOFF_MS) return
+        lastAttempt[address] = now
+
+        connectingTags.add(tagHex)
+        pendingTags[address] = tagHex
+        connecting[address] = null
+        val gatt = try {
+            result.device.connectGatt(context, false, clientCallback, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: SecurityException) {
+            connecting.remove(address)
+            connectingTags.remove(tagHex)
+            return
+        }
+        connecting[address] = gatt
+        handler.postDelayed({
+            if (connecting[address] !== gatt && links[address]?.gatt !== gatt) return@postDelayed
+            val link = links[address]
+            if (connecting.containsKey(address) || (link != null && !link.up && !link.serverSide)) {
+                Log.w(TAG, "connect timeout for $address")
+                if (link != null) closeLink(link) else {
+                    try {
+                        connecting[address]?.close()
+                    } catch (_: Exception) {
+                    }
+                }
+                connecting.remove(address)
+                connectingTags.remove(tagHex)
+            }
+        }, CONNECT_TIMEOUT_MS)
+    }
+
+    /** address -> tag of the device we are currently connecting to. */
+    private val pendingTags = HashMap<String, String>()
+
+    private val clientCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            val address = gatt.device.address
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                handler.post {
+                    if (!running) {
+                        gatt.close()
+                        return@post
+                    }
+                    val link = Link(address, serverSide = false)
+                    link.gatt = gatt
+                    link.device = gatt.device
+                    link.tagHex = pendingTags[address]
+                    links[address] = link
+                    if (!gatt.requestMtu(REQUEST_MTU)) beginDiscovery(link)
+                    // some phones never answer the MTU request
+                    handler.postDelayed({ if (links[address] === link) beginDiscovery(link) }, 2500)
+                }
+            } else {
+                handler.post {
+                    connecting.remove(address)
+                    pendingTags.remove(address)?.let { connectingTags.remove(it) }
+                    if (links.containsKey(address)) dropLink(address) else {
+                        try {
+                            gatt.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            handler.post {
+                val link = links[gatt.device.address] ?: return@post
+                if (status == BluetoothGatt.GATT_SUCCESS) link.mtu = mtu
+                beginDiscovery(link)
+            }
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            handler.post {
+                val link = links[gatt.device.address] ?: return@post
+                val ch = gatt.getService(SERVICE_UUID)?.getCharacteristic(CHAR_UUID)
+                val cccd = ch?.getDescriptor(CCCD_UUID)
+                if (status != BluetoothGatt.GATT_SUCCESS || ch == null || cccd == null) {
+                    closeLink(link)
+                    return@post
+                }
+                link.remoteChar = ch
+                gatt.setCharacteristicNotification(ch, true)
+                val started = if (Build.VERSION.SDK_INT >= 33) {
+                    gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ==
+                        BluetoothStatusCodes.SUCCESS
+                } else {
+                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    gatt.writeDescriptor(cccd)
+                }
+                if (!started) closeLink(link)
+            }
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            handler.post {
+                val link = links[gatt.device.address] ?: return@post
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    connecting.remove(link.address)
+                    pendingTags.remove(link.address)?.let { connectingTags.remove(it) }
+                    markUp(link)
+                } else {
+                    closeLink(link)
+                }
+            }
+        }
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            handler.post { links[gatt.device.address]?.let { sendCompleted(it) } }
+        }
+
+        // API 33+ delivers notifications through this overload...
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ) {
+            val copy = value.copyOf()
+            handler.post { links[gatt.device.address]?.let { receiveChunk(it, copy) } }
+        }
+
+        // ...older versions use this one.
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            val copy = characteristic.value?.copyOf() ?: return
+            handler.post { links[gatt.device.address]?.let { receiveChunk(it, copy) } }
+        }
+    }
+
+    private fun beginDiscovery(link: Link) {
+        if (link.discovering) return
+        link.discovering = true
+        val gatt = link.gatt ?: return
+        if (!gatt.discoverServices()) closeLink(link)
+    }
+
+    // ---------------------------------------------------------------- links
+
+    private fun markUp(link: Link) {
+        if (link.up) return
+        link.up = true
+        updatePeers()
+        listener.onPeerUp(link.address)
+    }
+
+    private fun updatePeers() {
+        upPeers = links.values.filter { it.up }.map { it.address }.toSet()
+    }
+
+    private fun closeLink(link: Link) {
+        try {
+            if (link.serverSide) {
+                link.device?.let { gattServer?.cancelConnection(it) }
+            } else {
+                link.gatt?.disconnect()
+            }
+        } catch (_: Exception) {
+        }
+        dropLink(link.address)
+    }
+
+    private fun dropLink(address: String) {
+        val link = links.remove(address) ?: return
+        link.timeout?.let { handler.removeCallbacks(it) }
+        connecting.remove(address)
+        pendingTags.remove(address)?.let { connectingTags.remove(it) }
+        try {
+            link.gatt?.close()
+        } catch (_: Exception) {
+        }
+        val wasUp = link.up
+        link.up = false
+        updatePeers()
+        if (wasUp) listener.onPeerDown(address)
+    }
+
+    // ---------------------------------------------------------------- sending / receiving
+
+    private fun enqueue(link: Link, frame: ByteArray) {
+        if (frame.isEmpty() || link.queue.size > MAX_QUEUE) return
+        val dataSize = maxOf(1, link.mtu - 3 - 1)
+        var offset = 0
+        while (offset < frame.size) {
+            val end = minOf(frame.size, offset + dataSize)
+            var flags = 0
+            if (offset == 0) flags = flags or FLAG_FIRST
+            if (end == frame.size) flags = flags or FLAG_LAST
+            val chunk = ByteArray(1 + end - offset)
+            chunk[0] = flags.toByte()
+            System.arraycopy(frame, offset, chunk, 1, end - offset)
+            link.queue.addLast(chunk)
+            offset = end
+        }
+        pump(link)
+    }
+
+    private fun pump(link: Link) {
+        if (link.busy || !link.up) return
+        val chunk = link.queue.firstOrNull() ?: return
+        val ok = try {
+            if (link.serverSide) serverNotify(link, chunk) else clientWrite(link, chunk)
+        } catch (e: Exception) {
+            Log.w(TAG, "write failed", e)
+            false
+        }
+        if (ok) {
+            link.queue.removeFirst()
+            link.failures = 0
+            link.busy = true
+            armTimeout(link)
+        } else {
+            link.failures++
+            if (link.failures > 40) {
+                closeLink(link)
+            } else {
+                if (!link.retryPending) {
+                    link.retryPending = true
+                    handler.postDelayed({
+                        link.retryPending = false
+                        if (links[link.address] === link) pump(link)
+                    }, 60)
+                }
+            }
+        }
+    }
+
+    private fun armTimeout(link: Link) {
+        link.timeout?.let { handler.removeCallbacks(it) }
+        val r = Runnable {
+            link.busy = false
+            pump(link)
+        }
+        link.timeout = r
+        handler.postDelayed(r, SEND_TIMEOUT_MS)
+    }
+
+    private fun sendCompleted(link: Link) {
+        link.timeout?.let { handler.removeCallbacks(it) }
+        link.busy = false
+        pump(link)
+    }
+
+    private fun serverNotify(link: Link, chunk: ByteArray): Boolean {
+        val server = gattServer ?: return false
+        val ch = serverChar ?: return false
+        val device = link.device ?: return false
+        return if (Build.VERSION.SDK_INT >= 33) {
+            server.notifyCharacteristicChanged(device, ch, false, chunk) == BluetoothStatusCodes.SUCCESS
+        } else {
+            ch.value = chunk
+            server.notifyCharacteristicChanged(device, ch, false)
+        }
+    }
+
+    private fun clientWrite(link: Link, chunk: ByteArray): Boolean {
+        val gatt = link.gatt ?: return false
+        val ch = link.remoteChar ?: return false
+        return if (Build.VERSION.SDK_INT >= 33) {
+            gatt.writeCharacteristic(ch, chunk, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) ==
+                BluetoothStatusCodes.SUCCESS
+        } else {
+            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            ch.value = chunk
+            gatt.writeCharacteristic(ch)
+        }
+    }
+
+    private fun receiveChunk(link: Link, chunk: ByteArray) {
+        if (chunk.isEmpty()) return
+        val flags = chunk[0].toInt()
+        if ((flags and FLAG_FIRST) != 0) link.reassembly.reset()
+        link.reassembly.write(chunk, 1, chunk.size - 1)
+        if (link.reassembly.size() > MAX_FRAME) {
+            link.reassembly.reset()
+            return
+        }
+        if ((flags and FLAG_LAST) != 0) {
+            val frame = link.reassembly.toByteArray()
+            link.reassembly.reset()
+            if (frame.isNotEmpty()) listener.onFrame(link.address, frame)
+        }
+    }
+
+    companion object {
+        private const val TAG = "OffgridBle"
+        val SERVICE_UUID: UUID = UUID.fromString("0f3e9a10-5b7c-4e2d-8a61-9c1d0e6b7a01")
+        val CHAR_UUID: UUID = UUID.fromString("0f3e9a11-5b7c-4e2d-8a61-9c1d0e6b7a01")
+        val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        /** 0xFFFF is the Bluetooth SIG "reserved for testing" manufacturer id. */
+        const val MANUFACTURER_ID = 0xFFFF
+        const val TAG_SIZE = 4
+        const val MAX_LINKS = 6
+        const val REQUEST_MTU = 247
+        const val MAX_FRAME = 1024
+        const val MAX_QUEUE = 600
+        const val FLAG_FIRST = 1
+        const val FLAG_LAST = 2
+        const val SEND_TIMEOUT_MS = 1500L
+        const val CONNECT_TIMEOUT_MS = 20_000L
+        const val RETRY_BACKOFF_MS = 5_000L
+    }
+}

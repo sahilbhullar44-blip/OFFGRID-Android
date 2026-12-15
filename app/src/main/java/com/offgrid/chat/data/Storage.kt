@@ -1,0 +1,128 @@
+package com.offgrid.chat.data
+
+import com.offgrid.chat.mesh.Packet
+import com.offgrid.chat.mesh.StoredPacket
+import com.offgrid.chat.util.Hex
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Base64
+
+/** Small JSON-file persistence. Volumes are tiny, so whole files are rewritten atomically. */
+class Storage(private val dir: File) {
+    init {
+        dir.mkdirs()
+    }
+
+    var name: String
+        get() = read("name.txt").trim()
+        set(value) = write("name.txt", value.trim())
+
+    fun loadContacts(): List<Contact> = parse("contacts.json") { o ->
+        Contact(o.getString("id"), o.getString("name"), Base64.getDecoder().decode(o.getString("pub")))
+    }
+
+    fun saveContacts(list: List<Contact>) = write(
+        "contacts.json",
+        JSONArray().also { arr ->
+            list.forEach {
+                arr.put(
+                    JSONObject()
+                        .put("id", it.idHex)
+                        .put("name", it.name)
+                        .put("pub", Base64.getEncoder().encodeToString(it.pub)),
+                )
+            }
+        }.toString(),
+    )
+
+    fun loadMessages(): List<Msg> = parse("messages.json") { o ->
+        Msg(
+            o.getString("id"), o.getString("c"), o.getString("t"),
+            o.getBoolean("o"), o.getLong("ts"), o.getBoolean("d"),
+        )
+    }
+
+    fun saveMessages(list: List<Msg>) = write(
+        "messages.json",
+        JSONArray().also { arr ->
+            list.forEach {
+                arr.put(
+                    JSONObject()
+                        .put("id", it.id).put("c", it.contactId).put("t", it.text)
+                        .put("o", it.outgoing).put("ts", it.ts).put("d", it.delivered),
+                )
+            }
+        }.toString(),
+    )
+
+    fun loadAlerts(): List<SosAlert> = parse("alerts.json") { o ->
+        SosAlert(
+            o.getString("id"), o.getString("s"), o.getString("t"),
+            if (o.has("lat")) o.getDouble("lat") else null,
+            if (o.has("lon")) o.getDouble("lon") else null,
+            o.getLong("ts"),
+        )
+    }
+
+    fun saveAlerts(list: List<SosAlert>) = write(
+        "alerts.json",
+        JSONArray().also { arr ->
+            list.forEach {
+                val o = JSONObject().put("id", it.id).put("s", it.senderHex).put("t", it.text).put("ts", it.ts)
+                if (it.lat != null && it.lon != null) o.put("lat", it.lat).put("lon", it.lon)
+                arr.put(o)
+            }
+        }.toString(),
+    )
+
+    fun loadForward(): List<StoredPacket> = parse("forward.json") { o ->
+        val packet = Packet.decode(Hex.decode(o.getString("p"))) ?: throw IllegalArgumentException("bad packet")
+        StoredPacket(packet, o.getLong("at"))
+    }
+
+    fun saveForward(list: List<StoredPacket>) = write(
+        "forward.json",
+        JSONArray().also { arr ->
+            list.forEach {
+                arr.put(JSONObject().put("p", Hex.encode(it.packet.encode())).put("at", it.receivedAt))
+            }
+        }.toString(),
+    )
+
+    private fun <T> parse(file: String, build: (JSONObject) -> T): List<T> {
+        val text = read(file)
+        if (text.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(text)
+            val out = ArrayList<T>(arr.length())
+            for (i in 0 until arr.length()) {
+                try {
+                    out.add(build(arr.getJSONObject(i)))
+                } catch (_: Exception) {
+                    // skip a damaged entry, keep the rest
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    private fun read(file: String): String {
+        val f = File(dir, file)
+        return if (f.exists()) f.readText(Charsets.UTF_8) else ""
+    }
+
+    @Synchronized
+    private fun write(file: String, text: String) {
+        val target = File(dir, file)
+        val tmp = File(dir, "$file.tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+}

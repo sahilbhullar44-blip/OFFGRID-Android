@@ -1,0 +1,629 @@
+package com.offgrid.chat.ui
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.offgrid.chat.data.Contact
+import com.offgrid.chat.data.Msg
+import com.offgrid.chat.data.Repository
+import com.offgrid.chat.data.SosAlert
+import com.offgrid.chat.service.MeshService
+import androidx.compose.runtime.collectAsState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private sealed interface Screen {
+    object Chats : Screen
+    object Me : Screen
+    class Chat(val id: String) : Screen
+}
+
+// ------------------------------------------------------------------ entry
+
+@Composable
+fun App(repo: Repository) {
+    val name by repo.name.collectAsState()
+    if (name.isBlank()) {
+        NameScreen(onDone = { repo.setName(it) })
+    } else {
+        PermissionGate { Shell(repo) }
+    }
+}
+
+@Composable
+private fun NameScreen(onDone: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("OFFGRID", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = 4.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Message people nearby without internet.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(32.dp))
+        TextField(
+            value = name,
+            onValueChange = { if (it.length <= 24) name = it },
+            placeholder = { Text("Your name") },
+            singleLine = true,
+            colors = fieldColors(),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = { onDone(name) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+            Text("Continue")
+        }
+    }
+}
+
+private fun requiredPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 31) {
+        arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT,
+        )
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+private fun hasAll(context: Context, permissions: Array<String>): Boolean =
+    permissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+
+@Composable
+private fun PermissionGate(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val required = remember { requiredPermissions() }
+    var granted by remember { mutableStateOf(hasAll(context, required)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = hasAll(context, required)
+    }
+    LaunchedEffect(granted) {
+        if (granted) {
+            ContextCompat.startForegroundService(context, Intent(context, MeshService::class.java))
+        }
+    }
+    if (granted) {
+        content()
+    } else {
+        Column(
+            Modifier.fillMaxSize().padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("Allow nearby devices", fontSize = 22.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "OFFGRID talks to phones around you over Bluetooth. Nothing is sent over the internet.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(24.dp))
+            Button(
+                onClick = {
+                    val all = if (Build.VERSION.SDK_INT >= 33) {
+                        required + Manifest.permission.POST_NOTIFICATIONS
+                    } else {
+                        required
+                    }
+                    launcher.launch(all)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Allow") }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ shell
+
+@Composable
+private fun Shell(repo: Repository) {
+    val context = LocalContext.current
+    var screen by remember { mutableStateOf<Screen>(Screen.Chats) }
+    val bluetoothOn by rememberBluetoothOn()
+    val enableBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+    val scan = rememberCardScanner { text ->
+        val error = repo.addContact(text)
+        Toast.makeText(context, error ?: "Contact added", Toast.LENGTH_SHORT).show()
+    }
+
+    BackHandler(enabled = screen !is Screen.Chats) { screen = Screen.Chats }
+
+    Column(Modifier.fillMaxSize()) {
+        if (!bluetoothOn) {
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Bluetooth is off", modifier = Modifier.weight(1f), fontSize = 14.sp)
+                TextButton(onClick = { enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }) {
+                    Text("Turn on")
+                }
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            when (val s = screen) {
+                is Screen.Chats -> ChatsScreen(repo, onOpen = { screen = Screen.Chat(it) }, onScan = scan)
+                is Screen.Me -> MeScreen(repo, onScan = scan)
+                is Screen.Chat -> ChatScreen(repo, s.id, onBack = { screen = Screen.Chats })
+            }
+        }
+        if (screen !is Screen.Chat) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Row(Modifier.fillMaxWidth()) {
+                TabButton("Chats", screen is Screen.Chats, Modifier.weight(1f)) { screen = Screen.Chats }
+                TabButton("Me", screen is Screen.Me, Modifier.weight(1f)) { screen = Screen.Me }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabButton(label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = modifier) {
+        Text(
+            label,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+        )
+    }
+}
+
+@Composable
+private fun rememberBluetoothOn(): State<Boolean> {
+    val context = LocalContext.current
+    val state = remember { mutableStateOf(isBluetoothOn(context)) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                state.value = isBluetoothOn(c)
+            }
+        }
+        ContextCompat.registerReceiver(
+            context, receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return state
+}
+
+private fun isBluetoothOn(context: Context): Boolean {
+    val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+    return manager.adapter?.isEnabled == true
+}
+
+@Composable
+private fun rememberCardScanner(onCard: (String) -> Unit): () -> Unit {
+    val launcher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let(onCard)
+    }
+    return {
+        launcher.launch(
+            ScanOptions()
+                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("Scan a contact's code")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false),
+        )
+    }
+}
+
+// ------------------------------------------------------------------ shared bits
+
+@Composable
+private fun Header(title: String, actions: @Composable () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        actions()
+    }
+}
+
+private fun formatTime(ts: Long): String {
+    val recent = System.currentTimeMillis() - ts < 24L * 60 * 60 * 1000
+    val pattern = if (recent) "HH:mm" else "d MMM"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(ts))
+}
+
+// ------------------------------------------------------------------ chats list
+
+@Composable
+private fun ChatsScreen(repo: Repository, onOpen: (String) -> Unit, onScan: () -> Unit) {
+    val context = LocalContext.current
+    val contacts by repo.contacts.collectAsState()
+    val messages by repo.messages.collectAsState()
+    val alerts by repo.alerts.collectAsState()
+    val peers by repo.peerCount.collectAsState()
+    var showAdd by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        Header("Chats") {
+            val dot = if (peers > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.size(6.dp))
+            Text(
+                if (peers == 0) "No one nearby" else "$peers nearby",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = { showAdd = true }) { Text("+", fontSize = 24.sp) }
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (alerts.isNotEmpty()) {
+                item { AlertsBlock(alerts.take(3), onClear = { repo.clearAlerts() }) }
+            }
+            if (contacts.isEmpty()) {
+                item {
+                    Text(
+                        "No contacts yet. Tap + and scan someone's code, or show them yours on the Me tab.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(20.dp),
+                    )
+                }
+            }
+            items(contacts, key = { it.idHex }) { contact ->
+                ContactRow(contact, messages[contact.idHex]?.lastOrNull()) { onOpen(contact.idHex) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+            }
+        }
+    }
+
+    if (showAdd) {
+        AddContactDialog(
+            onDismiss = { showAdd = false },
+            onScan = {
+                showAdd = false
+                onScan()
+            },
+            onPaste = { text ->
+                val error = repo.addContact(text)
+                Toast.makeText(context, error ?: "Contact added", Toast.LENGTH_SHORT).show()
+                if (error == null) showAdd = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun ContactRow(contact: Contact, last: Msg?, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(contact.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(
+                last?.let { (if (it.outgoing) "You: " else "") + it.text } ?: "No messages yet",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (last != null) {
+            Spacer(Modifier.size(12.dp))
+            Text(formatTime(last.ts), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun AlertsBlock(alerts: List<SosAlert>, onClear: () -> Unit) {
+    val context = LocalContext.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "SOS alerts",
+                color = MaterialTheme.colorScheme.error,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onClear) { Text("Clear") }
+        }
+        for (alert in alerts) {
+            Text(
+                "${alert.text} · ${alert.senderHex.take(6)} · ${formatTime(alert.ts)}",
+                color = MaterialTheme.colorScheme.error,
+            )
+            if (alert.lat != null && alert.lon != null) {
+                TextButton(onClick = {
+                    val uri = Uri.parse("geo:${alert.lat},${alert.lon}?q=${alert.lat},${alert.lon}(SOS)")
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "%.5f, %.5f".format(alert.lat, alert.lon), Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("%.4f, %.4f  ·  open map".format(alert.lat, alert.lon), fontSize = 13.sp) }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun AddContactDialog(onDismiss: () -> Unit, onScan: () -> Unit, onPaste: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add contact") },
+        text = {
+            Column {
+                Text(
+                    "Scan their QR code, or paste the code text they sent you.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                TextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("offgrid:1:…") },
+                    singleLine = true,
+                    colors = fieldColors(),
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onPaste(text) }, enabled = text.isNotBlank()) { Text("Add") }
+        },
+        dismissButton = { TextButton(onClick = onScan) { Text("Scan QR") } },
+    )
+}
+
+// ------------------------------------------------------------------ conversation
+
+@Composable
+private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) {
+    val contacts by repo.contacts.collectAsState()
+    val all by repo.messages.collectAsState()
+    val contact = contacts.firstOrNull { it.idHex == contactId }
+    val messages = all[contactId].orEmpty()
+    var text by remember { mutableStateOf("") }
+    var confirmRemove by remember { mutableStateOf(false) }
+    val bytes = text.toByteArray(Charsets.UTF_8).size
+
+    LaunchedEffect(contact == null) { if (contact == null) onBack() }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
+            Text(
+                contact?.name.orEmpty(),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = { confirmRemove = true }) {
+                Text("Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            reverseLayout = true,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(messages.asReversed(), key = { it.id }) { Bubble(it) }
+        }
+        if (bytes > 120) {
+            Text(
+                "$bytes / ${Repository.MAX_TEXT_BYTES}",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.End).padding(end = 20.dp),
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextField(
+                value = text,
+                onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) text = it },
+                placeholder = { Text("Message") },
+                colors = fieldColors(),
+                shape = RoundedCornerShape(20.dp),
+                maxLines = 4,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    repo.sendMessage(contactId, text)
+                    text = ""
+                },
+                enabled = text.isNotBlank(),
+            ) { Text("Send") }
+        }
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove ${contact?.name.orEmpty()}?") },
+            text = { Text("The conversation is deleted from this phone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    repo.removeContact(contactId)
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun Bubble(msg: Msg) {
+    val outgoing = msg.outgoing
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
+    ) {
+        Box(
+            Modifier
+                .widthIn(max = 280.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(
+                msg.text,
+                color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Text(
+            if (outgoing) (if (msg.delivered) "Delivered" else "Sent") + " · " + formatTime(msg.ts) else formatTime(msg.ts),
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+    }
+}
+
+// ------------------------------------------------------------------ me
+
+@Composable
+private fun MeScreen(repo: Repository, onScan: () -> Unit) {
+    val name by repo.name.collectAsState()
+    val sosAt by repo.sosSentAt.collectAsState()
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val card = remember(name) { repo.myCard() }
+    var confirmSos by remember { mutableStateOf(false) }
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        repo.sendSos()
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(name, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+        Text(
+            "ID " + repo.identity.idHex.take(8),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(24.dp))
+        Box(Modifier.size(248.dp).clip(RoundedCornerShape(12.dp)).background(Color.White).padding(16.dp)) {
+            QrCode(card, Modifier.fillMaxSize())
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Others scan this to add you.",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onScan) { Text("Scan a contact") }
+        TextButton(onClick = {
+            clipboard.setText(AnnotatedString(card))
+            Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+        }) { Text("Copy my code as text") }
+
+        Spacer(Modifier.height(32.dp))
+        OutlinedButton(
+            onClick = { confirmSos = true },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        ) { Text("Send SOS") }
+        if (sosAt > 0) {
+            Text(
+                "SOS sent at " + formatTime(sosAt),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+
+    if (confirmSos) {
+        AlertDialog(
+            onDismissRequest = { confirmSos = false },
+            title = { Text("Send SOS?") },
+            text = { Text("Everyone running OFFGRID within reach gets an alert with your location, if available.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSos = false
+                    val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED
+                    if (hasLocation) {
+                        repo.sendSos()
+                    } else {
+                        locationLauncher.launch(
+                            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                        )
+                    }
+                }) { Text("Send", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmSos = false }) { Text("Cancel") } },
+        )
+    }
+}
