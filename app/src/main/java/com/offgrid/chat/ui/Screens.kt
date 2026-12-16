@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -71,6 +73,7 @@ import com.offgrid.chat.data.Repository
 import com.offgrid.chat.data.SosAlert
 import com.offgrid.chat.service.MeshService
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -194,7 +197,31 @@ private fun Shell(repo: Repository) {
 
     BackHandler(enabled = screen !is Screen.Chats) { screen = Screen.Chats }
 
+    val meshError by repo.meshError.collectAsState()
+    var notificationsOn by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            notificationsOn = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            delay(2000)
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
+        meshError?.let { message ->
+            StatusBanner(message, "Retry") {
+                repo.setMeshError(null)
+                ContextCompat.startForegroundService(context, Intent(context, MeshService::class.java))
+            }
+        }
+        if (!notificationsOn) {
+            StatusBanner("Notifications are off. Android may stop OFFGRID in the background.", "Settings") {
+                context.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
         if (!bluetoothOn) {
             Row(
                 Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 20.dp, vertical = 4.dp),
@@ -220,6 +247,17 @@ private fun Shell(repo: Repository) {
                 TabButton("Me", screen is Screen.Me, Modifier.weight(1f)) { screen = Screen.Me }
             }
         }
+    }
+}
+
+@Composable
+private fun StatusBanner(text: String, action: String, onAction: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, modifier = Modifier.weight(1f), fontSize = 14.sp)
+        TextButton(onClick = onAction) { Text(action) }
     }
 }
 

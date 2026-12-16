@@ -65,6 +65,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val _peers = MutableStateFlow(0)
     val peerCount: StateFlow<Int> = _peers.asStateFlow()
 
+    private val _meshError = MutableStateFlow<String?>(null)
+    /** Non-null when the background mesh service could not start. Shown as a banner. */
+    val meshError: StateFlow<String?> = _meshError.asStateFlow()
+
+    fun setMeshError(message: String?) {
+        _meshError.value = message
+    }
+
     private val _sosSentAt = MutableStateFlow(0L)
     val sosSentAt: StateFlow<Long> = _sosSentAt.asStateFlow()
 

@@ -52,9 +52,11 @@ class MeshService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
             )
         } catch (e: Exception) {
+            repo.setMeshError("Background service could not start (${e.javaClass.simpleName}). Check battery and notification settings.")
             stopSelf()
             return
         }
+        repo.setMeshError(null)
         val t = BleTransport(applicationContext, repo.identity.id, repo)
         transport = t
         repo.transport = t
