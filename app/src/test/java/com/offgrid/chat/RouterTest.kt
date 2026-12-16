@@ -84,6 +84,32 @@ class RouterTest {
     }
 
     @Test
+    fun messageWeCouldNotReadCanBeAcceptedWhenResentLater() {
+        host.accept = false
+        host.peerList.add("p1")
+        val dm = packet(PacketType.DM, 7, alice, me)
+        router.onReceive("p1", dm.encode())
+        assertEquals(1, host.delivered.size)
+        // the sender becomes a contact, then the same packet arrives again
+        host.accept = true
+        router.onReceive("p1", dm.encode())
+        host.flush()
+        assertEquals(2, host.delivered.size)
+        assertEquals(1, host.sentTo("p1", PacketType.ACK).size)
+        // once accepted, further copies are duplicates
+        router.onReceive("p1", dm.encode())
+        assertEquals(2, host.delivered.size)
+    }
+
+    @Test
+    fun resyncAllSendsHelloToEveryNeighbour() {
+        host.peerList.addAll(listOf("p1", "p2"))
+        router.resyncAll()
+        assertEquals(1, host.sentTo("p1", PacketType.HELLO).size)
+        assertEquals(1, host.sentTo("p2", PacketType.HELLO).size)
+    }
+
+    @Test
     fun duplicatesAreDropped() {
         host.peerList.add("p1")
         val raw = packet(PacketType.DM, 7, alice, me).encode()

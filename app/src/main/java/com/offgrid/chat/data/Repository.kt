@@ -44,6 +44,20 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val forwardStore = ForwardStore()
     private val router = Router(identity.id, this, forwardStore)
 
+    /** Every 30 s ask neighbours for anything we are missing (covers messages that arrived before we could read them). */
+    private val resyncTask = object : Runnable {
+        override fun run() {
+            try {
+                router.resyncAll()
+            } finally {
+                handler.postDelayed(this, RESYNC_MS)
+            }
+        }
+    }
+    init {
+        handler.postDelayed(resyncTask, RESYNC_MS)
+    }
+
     @Volatile
     var transport: BleTransport? = null
 
@@ -100,6 +114,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (_contacts.value.any { it.idHex == id }) return "Already in your contacts."
         _contacts.update { it + Contact(id, name, pub) }
         scheduleSave(saveContacts)
+        handler.post { router.resyncAll() } // ask neighbours for messages that arrived before this contact existed
         return null
     }
 
@@ -325,6 +340,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     companion object {
+        const val RESYNC_MS = 30_000L
         const val MAX_TEXT_BYTES = 160
         const val MAX_SOS_TEXT_BYTES = 120
         const val TTL_DM = 7

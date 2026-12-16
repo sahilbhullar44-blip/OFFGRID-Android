@@ -84,7 +84,13 @@ class Router(
         when (packet.type) {
             PacketType.DM -> {
                 if (forMe) {
-                    if (host.onDirectMessage(packet)) sendAck(packet)
+                    if (host.onDirectMessage(packet)) {
+                        sendAck(packet)
+                    } else {
+                        // Could not read it yet (for example the sender is not a contact yet).
+                        // Forget it, so a later resend can still be accepted.
+                        seen.remove(key)
+                    }
                 } else {
                     relay(packet)
                 }
@@ -111,6 +117,12 @@ class Router(
         ids.forEachIndexed { i, id -> System.arraycopy(id, 0, payload, i * Packet.ID_SIZE, Packet.ID_SIZE) }
         val hello = Packet(PacketType.HELLO, 1, randomId(), myId, Packet.ZERO_ID, clock(), payload)
         host.sendTo(peer, hello.encode())
+    }
+
+    /** Tell every current neighbour what we carry, so they send us anything we are missing. */
+    @Synchronized
+    fun resyncAll() {
+        for (peer in host.peers().toList()) onPeerConnected(peer)
     }
 
     @Synchronized
