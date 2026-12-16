@@ -70,6 +70,22 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val _contacts = MutableStateFlow(storage.loadContacts())
     val contacts: StateFlow<List<Contact>> = _contacts.asStateFlow()
 
+    private val _requests = MutableStateFlow(storage.loadRequests())
+    /** Messages from people who are not contacts yet. The user accepts or blocks them. */
+    val requests: StateFlow<List<MessageRequest>> = _requests.asStateFlow()
+
+    private val _blocked = MutableStateFlow(storage.loadBlocked().toSet())
+
+    private val _nearby = MutableStateFlow<List<NearbyPeer>>(emptyList())
+    /** Phones in Bluetooth range right now that have introduced themselves. */
+    val nearby: StateFlow<List<NearbyPeer>> = _nearby.asStateFlow()
+
+    // engine thread only
+    private val linkPeers = HashMap<String, NearbyPeer>()
+    private val introCache = object : LinkedHashMap<String, NearbyPeer>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NearbyPeer>?): Boolean = size > 200
+    }
+
     private val _messages = MutableStateFlow(storage.loadMessages().groupBy { it.contactId })
     val messages: StateFlow<Map<String, List<Msg>>> = _messages.asStateFlow()
 
@@ -114,6 +130,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (_contacts.value.any { it.idHex == id }) return "Already in your contacts."
         _contacts.update { it + Contact(id, name, pub) }
         scheduleSave(saveContacts)
+        clearRequest(id)
         handler.post { router.resyncAll() } // ask neighbours for messages that arrived before this contact existed
         return null
     }
@@ -122,6 +139,45 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         _contacts.update { list -> list.filter { it.idHex != idHex } }
         _messages.update { it - idHex }
         scheduleSave(saveContacts)
+        scheduleSave(saveMessages)
+    }
+
+    private fun clearRequest(idHex: String) {
+        if (_requests.value.any { it.idHex == idHex }) {
+            _requests.update { list -> list.filter { it.idHex != idHex } }
+            scheduleSave(saveRequests)
+        }
+    }
+
+    /** Start a chat with a phone from the Nearby list. Returns an error message, or null on success. */
+    fun addNearby(idHex: String): String? {
+        val peer = _nearby.value.firstOrNull { it.idHex == idHex } ?: return "That phone is no longer nearby."
+        if (_contacts.value.none { it.idHex == idHex }) {
+            if (_blocked.value.contains(idHex)) {
+                _blocked.update { it - idHex }
+                scheduleSave(saveBlocked)
+            }
+            _contacts.update { it + Contact(peer.idHex, peer.name, peer.pub) }
+            scheduleSave(saveContacts)
+            clearRequest(idHex)
+        }
+        return null
+    }
+
+    fun acceptRequest(idHex: String) {
+        val request = _requests.value.firstOrNull { it.idHex == idHex } ?: return
+        if (_contacts.value.none { it.idHex == idHex }) {
+            _contacts.update { it + Contact(request.idHex, request.name, request.pub) }
+            scheduleSave(saveContacts)
+        }
+        clearRequest(idHex)
+    }
+
+    fun blockRequest(idHex: String) {
+        _blocked.update { it + idHex }
+        _messages.update { it - idHex }
+        clearRequest(idHex)
+        scheduleSave(saveBlocked)
         scheduleSave(saveMessages)
     }
 
@@ -205,12 +261,57 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     override fun onDirectMessage(packet: Packet): Boolean {
         val senderHex = Hex.encode(packet.sender)
-        val contact = _contacts.value.firstOrNull { it.idHex == senderHex } ?: return false
-        val plain = Crypto.open(identity.sharedKey(contact.pub), packet.payload, packet.aad()) ?: return false
+        if (_blocked.value.contains(senderHex)) return true // dropped silently, acknowledged so the sender stops retrying
+        val contact = _contacts.value.firstOrNull { it.idHex == senderHex }
+        if (contact != null) {
+            val plain = Crypto.open(identity.sharedKey(contact.pub), packet.payload, packet.aad()) ?: return false
+            val text = String(plain, Charsets.UTF_8)
+            addMessage(Msg(packet.idHex, senderHex, text, outgoing = false, ts = System.currentTimeMillis(), delivered = true))
+            notifyMessage(contact, text)
+            return true
+        }
+        // Not a contact. We can only read it if this phone introduced itself to us over Bluetooth.
+        val intro = introCache[senderHex] ?: return false
+        val existing = _requests.value.any { it.idHex == senderHex }
+        if (!existing && _requests.value.size >= MAX_REQUESTS) return false
+        if (existing && _messages.value[senderHex].orEmpty().size >= MAX_REQUEST_MESSAGES) return true
+        val plain = Crypto.open(identity.sharedKey(intro.pub), packet.payload, packet.aad()) ?: return false
         val text = String(plain, Charsets.UTF_8)
+        if (!existing) {
+            _requests.update { it + MessageRequest(intro.idHex, intro.name, intro.pub) }
+            scheduleSave(saveRequests)
+        }
         addMessage(Msg(packet.idHex, senderHex, text, outgoing = false, ts = System.currentTimeMillis(), delivered = true))
-        notifyMessage(contact, text)
+        notifyRequest(intro.name, text, senderHex)
         return true
+    }
+
+    override fun introPayload(): ByteArray =
+        identity.publicRaw + _name.value.ifBlank { "anon" }.toByteArray(Charsets.UTF_8).let {
+            if (it.size > 96) it.copyOf(96) else it
+        }
+
+    override fun onIntro(peer: String, packet: Packet) {
+        val p = packet.payload
+        if (p.size < PUBLIC_KEY_SIZE || packet.sender.contentEquals(identity.id)) return
+        val pub = p.copyOfRange(0, PUBLIC_KEY_SIZE)
+        // The id must belong to the key, and the key must be a real P-256 point.
+        if (!Crypto.idOf(pub).contentEquals(packet.sender)) return
+        try {
+            Crypto.rawToPublic(pub)
+        } catch (_: Exception) {
+            return
+        }
+        val name = String(p, PUBLIC_KEY_SIZE, p.size - PUBLIC_KEY_SIZE, Charsets.UTF_8)
+            .filter { !it.isISOControl() }.trim().take(24).ifEmpty { "Unknown" }
+        val nearby = NearbyPeer(Hex.encode(packet.sender), name, pub)
+        linkPeers[peer] = nearby
+        introCache[nearby.idHex] = nearby
+        publishNearby()
+    }
+
+    private fun publishNearby() {
+        _nearby.value = linkPeers.values.distinctBy { it.idHex }.sortedBy { it.name.lowercase() }
     }
 
     override fun onSos(packet: Packet) {
@@ -260,7 +361,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     override fun onPeerDown(peer: String) {
         _peers.value = transport?.peers()?.size ?: 0
-        handler.post { router.onPeerDisconnected(peer) }
+        handler.post {
+            router.onPeerDisconnected(peer)
+            if (linkPeers.remove(peer) != null) publishNearby()
+        }
     }
 
     override fun onFrame(peer: String, frame: ByteArray) {
@@ -269,6 +373,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     fun resetPeerCount() {
         _peers.value = 0
+        handler.post {
+            linkPeers.clear()
+            publishNearby()
+        }
     }
 
     // ------------------------------------------------------------ messages + persistence
@@ -287,6 +395,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     private val saveContacts = Runnable { storage.saveContacts(_contacts.value) }
     private val saveMessages = Runnable { storage.saveMessages(_messages.value.values.flatten()) }
+    private val saveRequests = Runnable { storage.saveRequests(_requests.value) }
+    private val saveBlocked = Runnable { storage.saveBlocked(_blocked.value) }
     private val saveAlerts = Runnable { storage.saveAlerts(_alerts.value) }
     private val saveForward = Runnable { storage.saveForward(forwardStore.snapshot()) }
 
@@ -316,6 +426,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     @SuppressLint("MissingPermission")
+    private fun notifyRequest(name: String, text: String, senderHex: String) {
+        if (appInForeground) return
+        val n = NotificationCompat.Builder(app, OffgridApp.CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_stat_mesh)
+            .setContentTitle("Message request")
+            .setContentText("$name: $text")
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
+            .build()
+        notifySafely(senderHex.hashCode(), n)
+    }
+
+    @SuppressLint("MissingPermission")
     private fun notifySos(alert: SosAlert) {
         val where = if (alert.lat != null && alert.lon != null) " (%.4f, %.4f)".format(alert.lat, alert.lon) else ""
         val n = NotificationCompat.Builder(app, OffgridApp.CHANNEL_SOS)
@@ -341,6 +464,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     companion object {
         const val RESYNC_MS = 30_000L
+        const val PUBLIC_KEY_SIZE = 65
+        const val MAX_REQUESTS = 50
+        const val MAX_REQUEST_MESSAGES = 20
         const val MAX_TEXT_BYTES = 160
         const val MAX_SOS_TEXT_BYTES = 120
         const val TTL_DM = 7

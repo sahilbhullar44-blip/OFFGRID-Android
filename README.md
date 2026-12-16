@@ -9,6 +9,7 @@ even travel with someone who walks past.
 - **End-to-end encrypted** (P-256 ECDH + AES-256-GCM). Relay phones carry messages but cannot read them.
 - **Store-and-forward:** messages wait on phones for up to 24 h and are handed to new neighbours.
 - **SOS broadcast** with location, to everyone in reach.
+- **Nearby list:** see who is in Bluetooth range and message them without a QR code. The first message reaches them as a request they can accept or block.
 
 > **Status: first version, not yet tested on real phones.**
 > The core logic (packets, crypto, routing, store-and-forward) has unit tests that pass on a laptop.
@@ -45,8 +46,9 @@ No Gradle wrapper is committed. Android Studio handles it, or run `gradle wrappe
 ## Use
 
 1. Open the app, enter a name, allow the Bluetooth permissions.
-2. On the **Me** tab show your QR code. On the other phone tap **+ → Scan QR** (or paste the code text).
-   Both phones need to add each other once.
+2. Tap the **"N nearby"** label on the Chats screen, pick a person and send a message. On their phone it appears under
+   **Message requests**; they tap **Accept** (or **Block**). Or use the QR code: on the **Me** tab show your code and scan it
+   with **+ → Scan QR** on the other phone.
 3. Open the chat and write. *Sent* becomes *Delivered* when the other phone confirms.
 4. Keep the app's notification on. It is the foreground service that keeps the mesh running with the screen off.
 
@@ -82,6 +84,8 @@ docs/PROTOCOL.md  wire format and rules
 ## Security notes
 
 - Contact QR codes carry a public key. Adding someone is trusting that code. Meet in person to scan.
+- Names in the Nearby list are chosen by each person and are not verified. Anyone can use any name. Compare the short code, or use the QR code, if it matters.
+- Block is local and silent: the sender still sees their message as delivered. There is no unblock screen yet.
 - The private key is stored in the app's private storage (not in the hardware keystore) and backups are disabled.
 - Messages use static–static ECDH, so there is **no forward secrecy**. If a private key leaks, old captured messages can be decrypted.
 - Relays can see who talks to whom (sender and recipient ids), message size and timing, not the text.

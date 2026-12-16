@@ -28,6 +28,12 @@ class Router(
 
         fun onSos(packet: Packet)
 
+        /** What we tell a new neighbour about ourselves (public key + name). */
+        fun introPayload(): ByteArray
+
+        /** A neighbour told us who it is. Link-local: never relayed or stored. */
+        fun onIntro(peer: String, packet: Packet)
+
         /** An ACK addressed to this phone for one of our messages. */
         fun onAck(messageId: ByteArray)
     }
@@ -72,6 +78,10 @@ class Router(
             handleHello(peer, packet)
             return
         }
+        if (packet.type == PacketType.INTRO) {
+            host.onIntro(peer, packet)
+            return
+        }
         val key = packet.idHex
         val heardFrom = seen[key]
         if (heardFrom != null) {
@@ -105,7 +115,7 @@ class Router(
                     if (forMe) host.onAck(packet.payload) else relay(packet)
                 }
             }
-            PacketType.HELLO -> Unit
+            PacketType.HELLO, PacketType.INTRO -> Unit
         }
     }
 
@@ -117,6 +127,8 @@ class Router(
         ids.forEachIndexed { i, id -> System.arraycopy(id, 0, payload, i * Packet.ID_SIZE, Packet.ID_SIZE) }
         val hello = Packet(PacketType.HELLO, 1, randomId(), myId, Packet.ZERO_ID, clock(), payload)
         host.sendTo(peer, hello.encode())
+        val intro = Packet(PacketType.INTRO, 1, randomId(), myId, Packet.ZERO_ID, clock(), host.introPayload())
+        host.sendTo(peer, intro.encode())
     }
 
     /** Tell every current neighbour what we carry, so they send us anything we are missing. */

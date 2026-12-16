@@ -36,6 +36,31 @@ class Storage(private val dir: File) {
         }.toString(),
     )
 
+    fun loadRequests(): List<MessageRequest> = parse("requests.json") { o ->
+        MessageRequest(o.getString("id"), o.getString("name"), Base64.getDecoder().decode(o.getString("pub")))
+    }
+
+    fun saveRequests(list: List<MessageRequest>) = write(
+        "requests.json",
+        JSONArray().also { arr ->
+            list.forEach {
+                arr.put(
+                    JSONObject()
+                        .put("id", it.idHex)
+                        .put("name", it.name)
+                        .put("pub", Base64.getEncoder().encodeToString(it.pub)),
+                )
+            }
+        }.toString(),
+    )
+
+    fun loadBlocked(): List<String> = parse("blocked.json") { o -> o.getString("id") }
+
+    fun saveBlocked(list: Collection<String>) = write(
+        "blocked.json",
+        JSONArray().also { arr -> list.forEach { arr.put(JSONObject().put("id", it)) } }.toString(),
+    )
+
     fun loadMessages(): List<Msg> = parse("messages.json") { o ->
         Msg(
             o.getString("id"), o.getString("c"), o.getString("t"),

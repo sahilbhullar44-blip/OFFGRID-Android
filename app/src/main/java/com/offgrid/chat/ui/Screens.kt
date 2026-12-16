@@ -81,7 +81,9 @@ import java.util.Locale
 private sealed interface Screen {
     object Chats : Screen
     object Me : Screen
+    object Nearby : Screen
     class Chat(val id: String) : Screen
+    class Request(val id: String) : Screen
 }
 
 // ------------------------------------------------------------------ entry
@@ -235,12 +237,29 @@ private fun Shell(repo: Repository) {
         }
         Box(Modifier.weight(1f)) {
             when (val s = screen) {
-                is Screen.Chats -> ChatsScreen(repo, onOpen = { screen = Screen.Chat(it) }, onScan = scan)
+                is Screen.Chats -> ChatsScreen(
+                    repo,
+                    onOpen = { screen = Screen.Chat(it) },
+                    onScan = scan,
+                    onNearby = { screen = Screen.Nearby },
+                    onRequest = { screen = Screen.Request(it) },
+                )
                 is Screen.Me -> MeScreen(repo, onScan = scan)
+                is Screen.Nearby -> NearbyScreen(
+                    repo,
+                    onBack = { screen = Screen.Chats },
+                    onOpenChat = { screen = Screen.Chat(it) },
+                )
                 is Screen.Chat -> ChatScreen(repo, s.id, onBack = { screen = Screen.Chats })
+                is Screen.Request -> RequestScreen(
+                    repo,
+                    s.id,
+                    onBack = { screen = Screen.Chats },
+                    onAccepted = { screen = Screen.Chat(it) },
+                )
             }
         }
-        if (screen !is Screen.Chat) {
+        if (screen is Screen.Chats || screen is Screen.Me) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(Modifier.fillMaxWidth()) {
                 TabButton("Chats", screen is Screen.Chats, Modifier.weight(1f)) { screen = Screen.Chats }
@@ -334,34 +353,62 @@ private fun formatTime(ts: Long): String {
 // ------------------------------------------------------------------ chats list
 
 @Composable
-private fun ChatsScreen(repo: Repository, onOpen: (String) -> Unit, onScan: () -> Unit) {
+private fun ChatsScreen(
+    repo: Repository,
+    onOpen: (String) -> Unit,
+    onScan: () -> Unit,
+    onNearby: () -> Unit,
+    onRequest: (String) -> Unit,
+) {
     val context = LocalContext.current
     val contacts by repo.contacts.collectAsState()
     val messages by repo.messages.collectAsState()
     val alerts by repo.alerts.collectAsState()
+    val requests by repo.requests.collectAsState()
     val peers by repo.peerCount.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         Header("Chats") {
             val dot = if (peers > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-            Spacer(Modifier.size(6.dp))
-            Text(
-                if (peers == 0) "No one nearby" else "$peers nearby",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onNearby).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    if (peers == 0) "No one nearby" else "$peers nearby",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             TextButton(onClick = { showAdd = true }) { Text("+", fontSize = 24.sp) }
         }
         LazyColumn(Modifier.fillMaxSize()) {
             if (alerts.isNotEmpty()) {
                 item { AlertsBlock(alerts.take(3), onClear = { repo.clearAlerts() }) }
             }
-            if (contacts.isEmpty()) {
+            if (requests.isNotEmpty()) {
                 item {
                     Text(
-                        "No contacts yet. Tap + and scan someone's code, or show them yours on the Me tab.",
+                        "Message requests",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp),
+                    )
+                }
+                items(requests, key = { "request-" + it.idHex }) { request ->
+                    ContactRow(Contact(request.idHex, request.name, request.pub), messages[request.idHex]?.lastOrNull()) {
+                        onRequest(request.idHex)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+                }
+            }
+            if (contacts.isEmpty() && requests.isEmpty()) {
+                item {
+                    Text(
+                        "No contacts yet. Tap the nearby count to see who is around, or tap + and scan someone's code.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(20.dp),
                     )
@@ -387,6 +434,107 @@ private fun ChatsScreen(repo: Repository, onOpen: (String) -> Unit, onScan: () -
                 if (error == null) showAdd = false
             },
         )
+    }
+}
+
+@Composable
+private fun NearbyScreen(repo: Repository, onBack: () -> Unit, onOpenChat: (String) -> Unit) {
+    val context = LocalContext.current
+    val nearby by repo.nearby.collectAsState()
+    val contacts by repo.contacts.collectAsState()
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
+            Text("Nearby", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Text(
+                    "People in range who run OFFGRID. Tap one to message them. They can accept or block you. " +
+                        "Names are chosen by each person, so compare the code if it matters.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(20.dp),
+                )
+            }
+            if (nearby.isEmpty()) {
+                item {
+                    Text(
+                        "No one nearby yet.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+            }
+            items(nearby, key = { "nearby-" + it.idHex }) { peer ->
+                val isContact = contacts.any { it.idHex == peer.idHex }
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        val error = repo.addNearby(peer.idHex)
+                        if (error != null) Toast.makeText(context, error, Toast.LENGTH_SHORT).show() else onOpenChat(peer.idHex)
+                    }.padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(peer.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text("Code ${peer.code}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(if (isContact) "Open" else "Message", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RequestScreen(repo: Repository, id: String, onBack: () -> Unit, onAccepted: (String) -> Unit) {
+    val requests by repo.requests.collectAsState()
+    val all by repo.messages.collectAsState()
+    val request = requests.firstOrNull { it.idHex == id }
+    val messages = all[id].orEmpty()
+
+    LaunchedEffect(request == null) { if (request == null) onBack() }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
+            Text(
+                request?.name.orEmpty(),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Text(
+            "Not in your contacts. Accept to reply, or block to delete this and ignore them.",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+        )
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            reverseLayout = true,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(messages.asReversed(), key = { it.id }) { Bubble(it) }
+        }
+        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = { repo.blockRequest(id) }, modifier = Modifier.weight(1f)) { Text("Block") }
+            Button(
+                onClick = {
+                    repo.acceptRequest(id)
+                    onAccepted(id)
+                },
+                modifier = Modifier.weight(1f),
+            ) { Text("Accept") }
+        }
     }
 }
 

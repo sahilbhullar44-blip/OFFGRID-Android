@@ -7,7 +7,8 @@ enum class PacketType(val code: Int) {
     DM(1),
     SOS(2),
     ACK(3),
-    HELLO(4);
+    HELLO(4),
+    INTRO(5);
 
     companion object {
         fun from(code: Int): PacketType? = values().firstOrNull { it.code == code }

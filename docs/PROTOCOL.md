@@ -22,12 +22,15 @@ Big endian. 34-byte header, then payload (max 400 bytes).
 | 26 | 8 | timestamp in ms (sender clock, informational) |
 | 34 | n | payload |
 
-Types: `1` DM, `2` SOS, `3` ACK, `4` HELLO.
+Types: `1` DM, `2` SOS, `3` ACK, `4` HELLO, `5` INTRO.
 
 - **DM payload:** `nonce(12) || AES-256-GCM(ciphertext || tag(16))`. Associated data = message id ‖ sender ‖ recipient,
   so a relay cannot retarget a ciphertext. Text is limited to 160 bytes of UTF-8.
 - **SOS payload:** `flags(1)`; if `flags & 1`: `latitude float32, longitude float32`; then UTF-8 text (≤ 120 bytes). Not encrypted.
 - **ACK payload:** the 8-byte id of the DM being confirmed. Addressed to the original sender.
+- **INTRO payload:** `public key (65 bytes) || name (UTF-8, up to 96 bytes)`. Sent to a neighbour when a link comes up and
+  on every resync. Link-local: never relayed, never stored. The receiver checks that the sender id is the hash of the key.
+  It feeds the Nearby list, and lets a phone read a first message from someone who is not yet a contact (a message request).
 - **HELLO payload:** up to 40 message ids (8 bytes each) that the sender carries. Link-local, never relayed.
 
 ## Relay rules

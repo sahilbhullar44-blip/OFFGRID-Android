@@ -20,6 +20,7 @@ class RouterTest {
         val delivered = mutableListOf<Packet>()
         val sos = mutableListOf<Packet>()
         val acks = mutableListOf<String>()
+        val intros = mutableListOf<Pair<String, Packet>>()
         var accept = true
 
         override fun peers(): Collection<String> = peerList
@@ -35,6 +36,10 @@ class RouterTest {
         }
         override fun onSos(packet: Packet) {
             sos.add(packet)
+        }
+        override fun introPayload(): ByteArray = byteArrayOf(9, 9, 9)
+        override fun onIntro(peer: String, packet: Packet) {
+            intros.add(peer to packet)
         }
         override fun onAck(messageId: ByteArray) {
             acks.add(Hex.encode(messageId))
@@ -99,6 +104,29 @@ class RouterTest {
         // once accepted, further copies are duplicates
         router.onReceive("p1", dm.encode())
         assertEquals(2, host.delivered.size)
+    }
+
+    @Test
+    fun newLinkGetsOurIntro() {
+        host.peerList.add("p1")
+        router.onPeerConnected("p1")
+        val intro = host.sentTo("p1", PacketType.INTRO).single().second
+        assertEquals(listOf<Byte>(9, 9, 9), intro.payload.toList())
+        assertEquals(Hex.encode(me), Hex.encode(intro.sender))
+        assertEquals(1, intro.ttl)
+    }
+
+    @Test
+    fun introFromNeighbourGoesToHostAndIsNeverRelayed() {
+        host.peerList.addAll(listOf("p1", "p2"))
+        val intro = packet(PacketType.INTRO, 1, alice, Packet.ZERO_ID, ByteArray(5))
+        router.onReceive("p1", intro.encode())
+        router.onReceive("p1", intro.encode()) // not deduplicated: a repeat refreshes the neighbour list
+        host.flush()
+        assertEquals(2, host.intros.size)
+        assertEquals("p1", host.intros.first().first)
+        assertTrue(host.sent.isEmpty())
+        assertTrue(router.store.snapshot().isEmpty())
     }
 
     @Test
