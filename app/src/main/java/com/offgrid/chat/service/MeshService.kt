@@ -74,7 +74,7 @@ class MeshService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         transport?.start()
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
