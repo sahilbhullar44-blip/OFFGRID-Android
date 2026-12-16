@@ -27,4 +27,5 @@ data class SosAlert(
     val lat: Double?,
     val lon: Double?,
     val ts: Long,
+    val senderName: String? = null,
 )

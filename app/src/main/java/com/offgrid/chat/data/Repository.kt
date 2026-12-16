@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.os.Build
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.HandlerThread
 import androidx.core.app.NotificationCompat
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * App-wide state and the glue between the UI, the [Router] and the BLE transport.
@@ -203,7 +206,16 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val body = text.trim().ifEmpty { "SOS" }.toByteArray(Charsets.UTF_8).let {
             if (it.size > MAX_SOS_TEXT_BYTES) it.copyOf(MAX_SOS_TEXT_BYTES) else it
         }
-        val location = lastKnownLocation()
+        val last = lastKnownLocation()
+        if (last != null || Build.VERSION.SDK_INT < 30 || !hasLocationPermission()) {
+            transmitSos(body, last)
+        } else {
+            // No recent location on the phone: ask the GPS for a fresh fix (works offline), wait at most 8 s.
+            freshLocation { fix -> transmitSos(body, fix) }
+        }
+    }
+
+    private fun transmitSos(body: ByteArray, location: Location?) {
         handler.post {
             val buf = ByteBuffer.allocate(1 + (if (location != null) 8 else 0) + body.size)
             if (location != null) {
@@ -223,18 +235,54 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
     }
 
+    fun dismissAlert(id: String) {
+        _alerts.update { list -> list.filter { it.id != id } }
+        scheduleSave(saveAlerts)
+    }
+
     fun clearAlerts() {
         _alerts.value = emptyList()
         scheduleSave(saveAlerts)
     }
 
-    @SuppressLint("MissingPermission")
-    private fun lastKnownLocation(): Location? {
-        val granted = ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) ==
+    private fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
-        if (!granted) return null
+
+    /** One fresh GPS fix, or null after 8 s. [done] is called exactly once. */
+    @SuppressLint("MissingPermission")
+    private fun freshLocation(done: (Location?) -> Unit) {
+        if (Build.VERSION.SDK_INT < 30) {
+            done(null)
+            return
+        }
+        val finished = AtomicBoolean(false)
+        fun finish(loc: Location?) {
+            if (finished.compareAndSet(false, true)) done(loc)
+        }
+        try {
+            val lm = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val provider = if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                LocationManager.GPS_PROVIDER
+            } else {
+                LocationManager.NETWORK_PROVIDER
+            }
+            val cancel = CancellationSignal()
+            lm.getCurrentLocation(provider, cancel, { r -> handler.post(r) }) { loc -> finish(loc) }
+            handler.postDelayed({
+                cancel.cancel()
+                finish(null)
+            }, 8_000L)
+        } catch (e: Exception) {
+            finish(null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun lastKnownLocation(): Location? {
+        if (!hasLocationPermission()) return null
         val lm = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         return listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
             .mapNotNull { provider ->
@@ -328,7 +376,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             offset = 9
         }
         val text = String(p, offset, p.size - offset, Charsets.UTF_8)
-        val alert = SosAlert(packet.idHex, Hex.encode(packet.sender), text, lat, lon, System.currentTimeMillis())
+        val senderHex = Hex.encode(packet.sender)
+        val senderName = _contacts.value.firstOrNull { it.idHex == senderHex }?.name ?: introCache[senderHex]?.name
+        val alert = SosAlert(packet.idHex, senderHex, text, lat, lon, System.currentTimeMillis(), senderName)
         _alerts.update { list -> (listOf(alert) + list.filter { it.id != alert.id }).take(MAX_ALERTS) }
         scheduleSave(saveAlerts)
         notifySos(alert)

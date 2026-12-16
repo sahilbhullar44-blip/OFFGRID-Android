@@ -87,6 +87,7 @@ class Storage(private val dir: File) {
             if (o.has("lat")) o.getDouble("lat") else null,
             if (o.has("lon")) o.getDouble("lon") else null,
             o.getLong("ts"),
+            senderName = if (o.has("n")) o.getString("n") else null,
         )
     }
 
@@ -96,6 +97,7 @@ class Storage(private val dir: File) {
             list.forEach {
                 val o = JSONObject().put("id", it.id).put("s", it.senderHex).put("t", it.text).put("ts", it.ts)
                 if (it.lat != null && it.lon != null) o.put("lat", it.lat).put("lon", it.lon)
+                if (it.senderName != null) o.put("n", it.senderName)
                 arr.put(o)
             }
         }.toString(),

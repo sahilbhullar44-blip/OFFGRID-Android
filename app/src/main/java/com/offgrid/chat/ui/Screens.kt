@@ -344,6 +344,16 @@ private fun Header(title: String, actions: @Composable () -> Unit = {}) {
     }
 }
 
+private fun formatAgo(ts: Long): String {
+    val minutes = (System.currentTimeMillis() - ts) / 60_000
+    return when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "$minutes min ago"
+        minutes < 24 * 60 -> "${minutes / 60} h ago"
+        else -> formatTime(ts)
+    }
+}
+
 private fun formatTime(ts: Long): String {
     val recent = System.currentTimeMillis() - ts < 24L * 60 * 60 * 1000
     val pattern = if (recent) "HH:mm" else "d MMM"
@@ -365,6 +375,11 @@ private fun ChatsScreen(
     val messages by repo.messages.collectAsState()
     val alerts by repo.alerts.collectAsState()
     val requests by repo.requests.collectAsState()
+    val nearby by repo.nearby.collectAsState()
+    val names = remember(contacts, nearby, requests) {
+        nearby.associate { it.idHex to it.name } + requests.associate { it.idHex to it.name } +
+            contacts.associate { it.idHex to it.name }
+    }
     val peers by repo.peerCount.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
 
@@ -387,7 +402,7 @@ private fun ChatsScreen(
         }
         LazyColumn(Modifier.fillMaxSize()) {
             if (alerts.isNotEmpty()) {
-                item { AlertsBlock(alerts.take(3), onClear = { repo.clearAlerts() }) }
+                item { AlertsBlock(alerts.take(3), names, onDismiss = { repo.dismissAlert(it) }, onClear = { repo.clearAlerts() }) }
             }
             if (requests.isNotEmpty()) {
                 item {
@@ -562,7 +577,12 @@ private fun ContactRow(contact: Contact, last: Msg?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun AlertsBlock(alerts: List<SosAlert>, onClear: () -> Unit) {
+private fun AlertsBlock(
+    alerts: List<SosAlert>,
+    names: Map<String, String>,
+    onDismiss: (String) -> Unit,
+    onClear: () -> Unit,
+) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -575,10 +595,15 @@ private fun AlertsBlock(alerts: List<SosAlert>, onClear: () -> Unit) {
             TextButton(onClick = onClear) { Text("Clear") }
         }
         for (alert in alerts) {
-            Text(
-                "${alert.text} · ${alert.senderHex.take(6)} · ${formatTime(alert.ts)}",
-                color = MaterialTheme.colorScheme.error,
-            )
+            val who = alert.senderName ?: names[alert.senderHex] ?: "phone ${alert.senderHex.take(6)}"
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("SOS from $who", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
+                    val detail = if (alert.text.isBlank() || alert.text == "SOS") "" else alert.text + " · "
+                    Text(detail + formatAgo(alert.ts), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = { onDismiss(alert.id) }) { Text("Dismiss", fontSize = 13.sp) }
+            }
             if (alert.lat != null && alert.lon != null) {
                 TextButton(onClick = {
                     val uri = Uri.parse("geo:${alert.lat},${alert.lon}?q=${alert.lat},${alert.lon}(SOS)")
