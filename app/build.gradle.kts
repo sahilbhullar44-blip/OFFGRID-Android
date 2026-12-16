@@ -11,8 +11,10 @@ android {
         applicationId = "com.offgrid.chat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI sets GITHUB_RUN_NUMBER, so every GitHub build gets a higher version (0.1.<run>).
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "0.1.$build"
     }
 
     // Fixed debug key so every CI build has the same signature and installs over the previous one.
