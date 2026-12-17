@@ -1,0 +1,83 @@
+package com.offgrid.chat.mesh
+
+/**
+ * What is inside an encrypted DM. A plain chat message is just UTF-8 text. Group traffic starts with a marker byte
+ * (1 or 2), which a text message never does. A group message is sent to every member as its own DM, so relaying,
+ * store-and-forward and ACKs all work unchanged.
+ *
+ *   text        UTF-8 bytes
+ *   group text  0x01 | group id (8) | UTF-8 bytes
+ *   invite      0x02 | group id (8) | key count (1) | name length (1) | name | key count x public key (65)
+ *
+ * The keys in an invite are the other members of the group (never the receiver), so the receiver can encrypt to them.
+ */
+object Envelope {
+    const val GROUP_TEXT: Byte = 1
+    const val INVITE: Byte = 2
+    const val GROUP_ID_SIZE = 8
+    const val KEY_SIZE = 65
+    const val MAX_NAME_BYTES = 16
+    const val MAX_KEYS = 5
+
+    sealed interface Body
+    class Text(val text: String) : Body
+    class GroupText(val groupId: ByteArray, val text: String) : Body
+    class Invite(val groupId: ByteArray, val name: String, val memberKeys: List<ByteArray>) : Body
+
+    fun encodeText(text: String): ByteArray = text.toByteArray(Charsets.UTF_8)
+
+    fun encodeGroupText(groupId: ByteArray, text: String): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE)
+        return byteArrayOf(GROUP_TEXT) + groupId + text.toByteArray(Charsets.UTF_8)
+    }
+
+    fun encodeInvite(groupId: ByteArray, name: String, memberKeys: List<ByteArray>): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE)
+        require(memberKeys.size in 1..MAX_KEYS && memberKeys.all { it.size == KEY_SIZE })
+        val nameBytes = fitUtf8(name, MAX_NAME_BYTES).toByteArray(Charsets.UTF_8)
+        var out = byteArrayOf(INVITE) + groupId + byteArrayOf(memberKeys.size.toByte(), nameBytes.size.toByte()) + nameBytes
+        memberKeys.forEach { out += it }
+        return out
+    }
+
+    fun decode(plain: ByteArray): Body? {
+        if (plain.isEmpty()) return null
+        return when (plain[0]) {
+            GROUP_TEXT -> {
+                if (plain.size < 1 + GROUP_ID_SIZE + 1) return null
+                GroupText(plain.copyOfRange(1, 1 + GROUP_ID_SIZE), String(plain, 1 + GROUP_ID_SIZE, plain.size - 1 - GROUP_ID_SIZE, Charsets.UTF_8))
+            }
+            INVITE -> {
+                if (plain.size < 1 + GROUP_ID_SIZE + 2) return null
+                val count = plain[1 + GROUP_ID_SIZE].toInt() and 0xff
+                val nameLen = plain[2 + GROUP_ID_SIZE].toInt() and 0xff
+                val nameStart = 3 + GROUP_ID_SIZE
+                if (count !in 1..MAX_KEYS || nameLen > MAX_NAME_BYTES) return null
+                if (plain.size != nameStart + nameLen + count * KEY_SIZE) return null
+                val name = String(plain, nameStart, nameLen, Charsets.UTF_8)
+                val keys = (0 until count).map {
+                    val from = nameStart + nameLen + it * KEY_SIZE
+                    plain.copyOfRange(from, from + KEY_SIZE)
+                }
+                Invite(plain.copyOfRange(1, 1 + GROUP_ID_SIZE), name, keys)
+            }
+            else -> Text(String(plain, Charsets.UTF_8))
+        }
+    }
+
+    /** Cuts [text] so that its UTF-8 form is at most [maxBytes], never in the middle of a character. */
+    fun fitUtf8(text: String, maxBytes: Int): String {
+        var bytes = 0
+        val out = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val n = String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
+            if (bytes + n > maxBytes) break
+            out.appendCodePoint(cp)
+            bytes += n
+            i += Character.charCount(cp)
+        }
+        return out.toString()
+    }
+}

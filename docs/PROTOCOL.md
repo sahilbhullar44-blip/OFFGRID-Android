@@ -59,3 +59,9 @@ Types: `1` DM, `2` SOS, `3` ACK, `4` HELLO, `5` INTRO.
 - A frame (one packet) is cut into chunks of `mtu − 4` bytes. Each chunk starts with a flag byte: bit 0 = first chunk,
   bit 1 = last chunk. The receiver reassembles per link (max 1024 bytes).
 - Up to 6 outgoing links per phone.
+
+## Groups, backup, unread
+
+- A group exists only on its members' phones. A group message is one normal encrypted DM per member, so relaying, store-and-forward and ACKs are unchanged. The first byte of the decrypted payload says what it is: `0x01` group text (`gid(8) | text`), `0x02` invite (`gid(8) | keys(1) | nameLen(1) | name | keys x pub(65)`), anything else is plain text. Max 6 people. An invite is only accepted from a contact; a group message is only accepted from a member.
+- Backup: `offgrid-backup:1:` + base64url(salt16 | nonce12 | AES-256-GCM). Key = PBKDF2-HMAC-SHA256(passphrase, 150k). Holds key pair, name, contacts, groups. No chats.
+- Unread: each conversation stores the time it was last open; newer incoming messages are unread.

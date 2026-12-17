@@ -18,10 +18,12 @@ import androidx.core.content.ContextCompat
 import com.offgrid.chat.MainActivity
 import com.offgrid.chat.OffgridApp
 import com.offgrid.chat.R
+import com.offgrid.chat.crypto.Backup
 import com.offgrid.chat.crypto.ContactCard
 import com.offgrid.chat.crypto.Crypto
 import com.offgrid.chat.crypto.Identity
 import com.offgrid.chat.mesh.BleTransport
+import com.offgrid.chat.mesh.Envelope
 import com.offgrid.chat.mesh.ForwardStore
 import com.offgrid.chat.mesh.Packet
 import com.offgrid.chat.mesh.PacketType
@@ -31,8 +33,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -64,8 +70,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     @Volatile
     var transport: BleTransport? = null
 
+    private val _foreground = MutableStateFlow(false)
+    /** True while the app is on screen. Chats that are open then count as read. */
+    val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
+
+    var appInForeground: Boolean
+        get() = _foreground.value
+        set(value) {
+            _foreground.value = value
+        }
+
+    /** Set while a backup is being restored so nothing overwrites the restored files. */
     @Volatile
-    var appInForeground = false
+    private var restoring = false
 
     private val _name = MutableStateFlow(storage.name)
     val name: StateFlow<String> = _name.asStateFlow()
@@ -76,6 +93,25 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val _requests = MutableStateFlow(storage.loadRequests())
     /** Messages from people who are not contacts yet. The user accepts or blocks them. */
     val requests: StateFlow<List<MessageRequest>> = _requests.asStateFlow()
+
+    private val _groups = MutableStateFlow(storage.loadGroups())
+    val groups: StateFlow<List<Group>> = _groups.asStateFlow()
+
+    private val _readAt = MutableStateFlow(initialReadTimes())
+    /** When each conversation was last open. Incoming messages newer than this are unread. */
+    val readAt: StateFlow<Map<String, Long>> = _readAt.asStateFlow()
+
+    private fun initialReadTimes(): Map<String, Long> {
+        if (storage.readTimesExist()) return storage.loadReadTimes()
+        // First start of a version that counts unread: everything already stored counts as read.
+        val now = System.currentTimeMillis()
+        return (storage.loadMessages().map { it.contactId }.toSet()).associateWith { now }
+    }
+
+    /** Group ids of messages sent to several members: any member's ACK marks the message delivered. */
+    private val ackMap = object : LinkedHashMap<String, String>(64, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 2000
+    }
 
     private val _blocked = MutableStateFlow(storage.loadBlocked().toSet())
 
@@ -143,6 +179,159 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         _messages.update { it - idHex }
         scheduleSave(saveContacts)
         scheduleSave(saveMessages)
+        cancelNotification(idHex)
+    }
+
+    // ------------------------------------------------------------ groups
+
+    /** Returns an error message, or null when the group was created. The group is then in [groups]. */
+    fun createGroup(rawName: String, memberIds: List<String>): String? {
+        val name = Envelope.fitUtf8(rawName.filter { !it.isISOControl() }.trim(), Envelope.MAX_NAME_BYTES)
+        if (name.isEmpty()) return "Give the group a name."
+        val ids = memberIds.distinct()
+        if (ids.size < Group.MIN_OTHERS) return "Pick at least ${Group.MIN_OTHERS} contacts."
+        if (ids.size > Group.MAX_OTHERS) return "A group has at most ${Group.MAX_OTHERS + 1} people including you."
+        if (_groups.value.size >= MAX_GROUPS) return "Too many groups. Delete one first."
+        val members = ids.map { id ->
+            val c = _contacts.value.firstOrNull { it.idHex == id } ?: return "A selected contact no longer exists."
+            GroupMember(c.idHex, c.pub)
+        }
+        val group = Group(Hex.encode(Crypto.randomBytes(Envelope.GROUP_ID_SIZE)), name, members)
+        _groups.update { it + group }
+        scheduleSave(saveGroups)
+        handler.post {
+            val gid = Hex.decode(group.idHex)
+            for (member in group.members) {
+                val keys = group.members.filter { it !== member }.map { it.pub }
+                sendEncrypted(member, Envelope.encodeInvite(gid, group.name, keys))
+            }
+        }
+        return null
+    }
+
+    fun removeGroup(chatId: String) {
+        _groups.update { list -> list.filter { it.chatId != chatId } }
+        _messages.update { it - chatId }
+        scheduleSave(saveGroups)
+        scheduleSave(saveMessages)
+        cancelNotification(chatId)
+    }
+
+    fun sendGroupMessage(chatId: String, rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return
+        val group = _groups.value.firstOrNull { it.chatId == chatId } ?: return
+        handler.post {
+            val plain = Envelope.encodeGroupText(Hex.decode(group.idHex), text)
+            val now = System.currentTimeMillis()
+            val packets = group.members.map { buildDm(it, plain, now) }
+            val msgId = packets.first().idHex
+            packets.forEach { ackMap[it.idHex] = msgId }
+            addMessage(Msg(msgId, chatId, text, outgoing = true, ts = now, delivered = false))
+            packets.forEach { router.sendOwn(it) }
+        }
+    }
+
+    private fun buildDm(to: GroupMember, plain: ByteArray, now: Long): Packet {
+        val id = Crypto.randomBytes(Packet.ID_SIZE)
+        val recipient = Hex.decode(to.idHex)
+        val sealed = Crypto.seal(identity.sharedKey(to.pub), plain, Packet.aad(id, identity.id, recipient))
+        return Packet(PacketType.DM, TTL_DM, id, identity.id, recipient, now, sealed)
+    }
+
+    /** Engine thread only. */
+    private fun sendEncrypted(to: GroupMember, plain: ByteArray) {
+        router.sendOwn(buildDm(to, plain, System.currentTimeMillis()))
+    }
+
+    /** Name for a person in a group: a contact, someone nearby, or a short code. */
+    fun nameOf(idHex: String?): String {
+        if (idHex == null) return "Someone"
+        _contacts.value.firstOrNull { it.idHex == idHex }?.let { return it.name }
+        _requests.value.firstOrNull { it.idHex == idHex }?.let { return it.name }
+        _nearby.value.firstOrNull { it.idHex == idHex }?.let { return it.name }
+        return "Member " + idHex.take(4)
+    }
+
+    // ------------------------------------------------------------ unread
+
+    /** Call while a conversation is open on screen. Clears its unread count and its notification. */
+    fun markRead(chatId: String) {
+        if (!appInForeground) return
+        _readAt.update { it + (chatId to System.currentTimeMillis()) }
+        scheduleSave(saveRead)
+        cancelNotification(chatId)
+    }
+
+    private fun cancelNotification(chatId: String) {
+        try {
+            NotificationManagerCompat.from(app).cancel(chatId.hashCode())
+        } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------ backup
+
+    /** Everything needed to become this identity again, encrypted with [passphrase]. Slow (key stretching): call off the main thread. */
+    fun createBackup(passphrase: String): String {
+        val (priv, pub) = identity.exportKeys()
+        val json = JSONObject()
+            .put("v", 1)
+            .put("name", _name.value)
+            .put("priv", priv)
+            .put("pub", pub)
+            .put("contacts", JSONArray(storage.encodeContacts(_contacts.value)))
+            .put("groups", JSONArray(storage.encodeGroups(_groups.value)))
+        return Backup.seal(passphrase, json.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    /**
+     * Replaces this phone's identity, name, contacts and groups with the backup. Chats are not part of a backup.
+     * Returns an error message, or null on success. The app must be closed and opened again afterwards.
+     * Slow (key stretching): call off the main thread.
+     */
+    fun restoreBackup(passphrase: String, text: String): String? {
+        val data = Backup.open(passphrase, text) ?: return "Wrong passphrase, or this is not a complete OFFGRID backup."
+        val name: String
+        val priv: String
+        val pub: String
+        val contacts: List<Contact>
+        val groups: List<Group>
+        try {
+            val json = JSONObject(String(data, Charsets.UTF_8))
+            if (json.getInt("v") != 1) return "This backup is from a newer version of OFFGRID."
+            name = json.getString("name").trim().take(24)
+            priv = json.getString("priv")
+            pub = json.getString("pub")
+            contacts = storage.decodeContacts(json.getJSONArray("contacts").toString())
+            groups = storage.decodeGroups(json.getJSONArray("groups").toString())
+        } catch (e: Exception) {
+            return "The backup is damaged."
+        }
+        if (name.isEmpty() || !Identity.isValid(priv, pub)) return "The backup is damaged."
+        restoring = true
+        handler.removeCallbacksAndMessages(null)
+        var error: String? = null
+        val done = CountDownLatch(1)
+        handler.post {
+            try {
+                storage.wipe()
+                storage.name = name
+                storage.saveContacts(contacts)
+                storage.saveGroups(groups)
+                Identity.write(app, priv, pub)
+            } catch (e: Exception) {
+                error = "Could not write the restored data."
+                restoring = false
+            } finally {
+                done.countDown()
+            }
+        }
+        if (!done.await(10, TimeUnit.SECONDS)) {
+            restoring = false
+            return "Restore took too long. Try again."
+        }
+        return error
     }
 
     private fun clearRequest(idHex: String) {
@@ -343,27 +532,68 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val senderHex = Hex.encode(packet.sender)
         if (_blocked.value.contains(senderHex)) return true // dropped silently, acknowledged so the sender stops retrying
         val contact = _contacts.value.firstOrNull { it.idHex == senderHex }
-        if (contact != null) {
-            val plain = Crypto.open(identity.sharedKey(contact.pub), packet.payload, packet.aad()) ?: return false
-            val text = String(plain, Charsets.UTF_8)
-            addMessage(Msg(packet.idHex, senderHex, text, outgoing = false, ts = System.currentTimeMillis(), delivered = true))
-            notifyMessage(contact, text)
-            return true
+        val intro = introCache[senderHex]
+        val memberPub = _groups.value.firstNotNullOfOrNull { g -> g.members.firstOrNull { it.idHex == senderHex } }?.pub
+        // We can only read it if we know the sender's key: a contact, a group member, or a phone that introduced itself.
+        val pub = contact?.pub ?: memberPub ?: intro?.pub ?: return false
+        val plain = Crypto.open(identity.sharedKey(pub), packet.payload, packet.aad()) ?: return false
+        val body = Envelope.decode(plain) ?: return true // unreadable content: drop it and stop retries
+        val now = System.currentTimeMillis()
+        return when (body) {
+            is Envelope.Text -> {
+                if (contact != null) {
+                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true))
+                    notifyConversation(senderHex, contact.name)
+                    true
+                } else if (intro == null) {
+                    false // a group member who is not a contact and has not introduced themselves yet
+                } else {
+                    val existing = _requests.value.any { it.idHex == senderHex }
+                    if (!existing && _requests.value.size >= MAX_REQUESTS) return false
+                    if (existing && _messages.value[senderHex].orEmpty().size >= MAX_REQUEST_MESSAGES) return true
+                    if (!existing) {
+                        _requests.update { it + MessageRequest(intro.idHex, intro.name, intro.pub) }
+                        scheduleSave(saveRequests)
+                    }
+                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true))
+                    notifyConversation(senderHex, intro.name, request = true)
+                    true
+                }
+            }
+            is Envelope.GroupText -> {
+                val gid = Hex.encode(body.groupId)
+                val group = _groups.value.firstOrNull { it.idHex == gid }
+                    ?: return false // the invite may still be on its way
+                if (group.members.none { it.idHex == senderHex }) return true // not a member: ignore
+                addMessage(Msg(packet.idHex, group.chatId, body.text, outgoing = false, ts = now, delivered = true, senderId = senderHex))
+                notifyConversation(group.chatId, group.name, group = true)
+                true
+            }
+            is Envelope.Invite -> {
+                if (contact == null) return false // only people you accepted can add you to a group
+                val gid = Hex.encode(body.groupId)
+                if (_groups.value.any { it.idHex == gid }) return true
+                if (_groups.value.size >= MAX_GROUPS) return true
+                val members = ArrayList<GroupMember>()
+                members.add(GroupMember(senderHex, contact.pub))
+                for (key in body.memberKeys) {
+                    val id = Hex.encode(Crypto.idOf(key))
+                    if (id == identity.idHex || members.any { it.idHex == id }) continue
+                    try {
+                        Crypto.rawToPublic(key)
+                    } catch (_: Exception) {
+                        return true
+                    }
+                    members.add(GroupMember(id, key))
+                }
+                if (members.size < 2) return true
+                val name = body.name.filter { !it.isISOControl() }.trim().take(16).ifEmpty { "Group" }
+                _groups.update { it + Group(gid, name, members) }
+                scheduleSave(saveGroups)
+                notifyAddedToGroup(gid, name, contact.name)
+                true
+            }
         }
-        // Not a contact. We can only read it if this phone introduced itself to us over Bluetooth.
-        val intro = introCache[senderHex] ?: return false
-        val existing = _requests.value.any { it.idHex == senderHex }
-        if (!existing && _requests.value.size >= MAX_REQUESTS) return false
-        if (existing && _messages.value[senderHex].orEmpty().size >= MAX_REQUEST_MESSAGES) return true
-        val plain = Crypto.open(identity.sharedKey(intro.pub), packet.payload, packet.aad()) ?: return false
-        val text = String(plain, Charsets.UTF_8)
-        if (!existing) {
-            _requests.update { it + MessageRequest(intro.idHex, intro.name, intro.pub) }
-            scheduleSave(saveRequests)
-        }
-        addMessage(Msg(packet.idHex, senderHex, text, outgoing = false, ts = System.currentTimeMillis(), delivered = true))
-        notifyRequest(intro.name, text, senderHex)
-        return true
     }
 
     override fun introPayload(): ByteArray =
@@ -425,7 +655,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     override fun onAck(messageId: ByteArray) {
-        val id = Hex.encode(messageId)
+        val acked = Hex.encode(messageId)
+        val id = ackMap[acked] ?: acked
         var changed = false
         _messages.update { map ->
             map.mapValues { (_, list) ->
@@ -490,9 +721,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val saveRequests = Runnable { storage.saveRequests(_requests.value) }
     private val saveBlocked = Runnable { storage.saveBlocked(_blocked.value) }
     private val saveAlerts = Runnable { storage.saveAlerts(_alerts.value) }
+    private val saveGroups = Runnable { storage.saveGroups(_groups.value) }
+    private val saveRead = Runnable { storage.saveReadTimes(_readAt.value) }
     private val saveForward = Runnable { storage.saveForward(forwardStore.snapshot()) }
 
     private fun scheduleSave(task: Runnable) {
+        if (restoring) return
         handler.removeCallbacks(task)
         handler.postDelayed(task, 400)
     }
@@ -504,30 +738,44 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
+    /**
+     * One notification per conversation, updated in place: the title carries the unread count and the body lists
+     * the latest unread messages.
+     */
     @SuppressLint("MissingPermission")
-    private fun notifyMessage(contact: Contact, text: String) {
+    private fun notifyConversation(key: String, title: String, group: Boolean = false, request: Boolean = false) {
         if (appInForeground) return
+        val readAt = _readAt.value[key] ?: 0L
+        val unread = _messages.value[key].orEmpty().filter { !it.outgoing && it.ts > readAt }
+        if (unread.isEmpty()) return
+        fun line(m: Msg) = if (group) nameOf(m.senderId) + ": " + m.text else m.text
+        val style = NotificationCompat.InboxStyle()
+        unread.takeLast(5).forEach { style.addLine(line(it)) }
+        if (unread.size > 1) style.setSummaryText("${unread.size} new messages")
+        val heading = (if (request) "Message request from " else "") + title
         val n = NotificationCompat.Builder(app, OffgridApp.CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_mesh)
-            .setContentTitle(contact.name)
-            .setContentText(text)
+            .setContentTitle(if (unread.size > 1) "$heading (${unread.size})" else heading)
+            .setContentText(line(unread.last()))
+            .setStyle(style)
+            .setNumber(unread.size)
             .setAutoCancel(true)
             .setContentIntent(openAppIntent())
             .build()
-        notifySafely(contact.idHex.hashCode(), n)
+        notifySafely(key.hashCode(), n)
     }
 
     @SuppressLint("MissingPermission")
-    private fun notifyRequest(name: String, text: String, senderHex: String) {
+    private fun notifyAddedToGroup(gid: String, name: String, by: String) {
         if (appInForeground) return
         val n = NotificationCompat.Builder(app, OffgridApp.CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_mesh)
-            .setContentTitle("Message request")
-            .setContentText("$name: $text")
+            .setContentTitle("New group: $name")
+            .setContentText("$by added you")
             .setAutoCancel(true)
             .setContentIntent(openAppIntent())
             .build()
-        notifySafely(senderHex.hashCode(), n)
+        notifySafely((Group.GROUP_PREFIX + gid).hashCode(), n)
     }
 
     @SuppressLint("MissingPermission")
@@ -564,6 +812,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val TTL_DM = 7
         const val TTL_SOS = 10
         const val MAX_ALERTS = 30
+        const val MAX_GROUPS = 30
         const val MAX_MESSAGES_PER_CONTACT = 500
     }
 }

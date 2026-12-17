@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -37,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,6 +67,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,13 +75,19 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import com.offgrid.chat.crypto.Backup
 import com.offgrid.chat.data.Contact
+import com.offgrid.chat.data.Group
 import com.offgrid.chat.data.Msg
 import com.offgrid.chat.data.Repository
 import com.offgrid.chat.data.SosAlert
 import com.offgrid.chat.service.MeshService
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.system.exitProcess
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,7 +98,11 @@ private sealed interface Screen {
     object Nearby : Screen
     class Chat(val id: String) : Screen
     class Request(val id: String) : Screen
+    class GroupChat(val id: String) : Screen
 }
+
+private fun unreadCount(list: List<Msg>?, readAt: Long): Int =
+    list.orEmpty().count { !it.outgoing && it.ts > readAt }
 
 // ------------------------------------------------------------------ entry
 
@@ -96,15 +110,16 @@ private sealed interface Screen {
 fun App(repo: Repository) {
     val name by repo.name.collectAsState()
     if (name.isBlank()) {
-        NameScreen(onDone = { repo.setName(it) })
+        NameScreen(repo, onDone = { repo.setName(it) })
     } else {
         PermissionGate { Shell(repo) }
     }
 }
 
 @Composable
-private fun NameScreen(onDone: (String) -> Unit) {
+private fun NameScreen(repo: Repository, onDone: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
+    var showRestore by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.Center,
@@ -129,7 +144,11 @@ private fun NameScreen(onDone: (String) -> Unit) {
         Button(onClick = { onDone(name) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
             Text("Continue")
         }
+        TextButton(onClick = { showRestore = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("Restore from backup")
+        }
     }
+    if (showRestore) RestoreDialog(repo, onDismiss = { showRestore = false })
 }
 
 private fun requiredPermissions(): Array<String> =
@@ -247,6 +266,7 @@ private fun Shell(repo: Repository) {
                     onScan = scan,
                     onNearby = { screen = Screen.Nearby },
                     onRequest = { screen = Screen.Request(it) },
+                    onOpenGroup = { screen = Screen.GroupChat(it) },
                 )
                 is Screen.Me -> MeScreen(repo, onScan = scan)
                 is Screen.Nearby -> NearbyScreen(
@@ -255,6 +275,7 @@ private fun Shell(repo: Repository) {
                     onOpenChat = { screen = Screen.Chat(it) },
                 )
                 is Screen.Chat -> ChatScreen(repo, s.id, onBack = { screen = Screen.Chats })
+                is Screen.GroupChat -> GroupChatScreen(repo, s.id, onBack = { screen = Screen.Chats })
                 is Screen.Request -> RequestScreen(
                     repo,
                     s.id,
@@ -266,7 +287,10 @@ private fun Shell(repo: Repository) {
         if (screen is Screen.Chats || screen is Screen.Me) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(Modifier.fillMaxWidth()) {
-                TabButton("Chats", screen is Screen.Chats, Modifier.weight(1f)) { screen = Screen.Chats }
+                val allMessages by repo.messages.collectAsState()
+                val readTimes by repo.readAt.collectAsState()
+                val totalUnread = allMessages.entries.sumOf { (id, list) -> unreadCount(list, readTimes[id] ?: 0L) }
+                TabButton(if (totalUnread > 0) "Chats ($totalUnread)" else "Chats", screen is Screen.Chats, Modifier.weight(1f)) { screen = Screen.Chats }
                 TabButton("Me", screen is Screen.Me, Modifier.weight(1f)) { screen = Screen.Me }
             }
         }
@@ -373,8 +397,13 @@ private fun ChatsScreen(
     onScan: () -> Unit,
     onNearby: () -> Unit,
     onRequest: (String) -> Unit,
+    onOpenGroup: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val groups by repo.groups.collectAsState()
+    val readTimes by repo.readAt.collectAsState()
+    var showNewGroup by remember { mutableStateOf(false) }
+    var deleteGroup by remember { mutableStateOf<Group?>(null) }
     val contacts by repo.contacts.collectAsState()
     val messages by repo.messages.collectAsState()
     val alerts by repo.alerts.collectAsState()
@@ -406,7 +435,10 @@ private fun ChatsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = { showAdd = true }) { Text("+", fontSize = 24.sp) }
+            TextButton(onClick = { showNewGroup = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text("Group", fontSize = 14.sp)
+            }
+            TextButton(onClick = { showAdd = true }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+", fontSize = 24.sp) }
         }
         LazyColumn(Modifier.fillMaxSize()) {
             if (alerts.isNotEmpty()) {
@@ -426,13 +458,14 @@ private fun ChatsScreen(
                         Contact(request.idHex, request.name, request.pub),
                         messages[request.idHex]?.lastOrNull(),
                         codeHint = request.idHex.take(8),
+                        unread = unreadCount(messages[request.idHex], readTimes[request.idHex] ?: 0L),
                     ) {
                         onRequest(request.idHex)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
                 }
             }
-            if (contacts.isEmpty() && requests.isEmpty()) {
+            if (contacts.isEmpty() && requests.isEmpty() && groups.isEmpty()) {
                 item {
                     Text(
                         "No contacts yet. Tap the nearby count to see who is around, or tap + and scan someone's code.",
@@ -441,12 +474,24 @@ private fun ChatsScreen(
                     )
                 }
             }
+            items(groups, key = { "group-" + it.idHex }) { group ->
+                SwipeToDeleteRow(onDelete = { deleteGroup = group }) {
+                    ContactRow(
+                        Contact(group.chatId, group.name, ByteArray(0)),
+                        messages[group.chatId]?.lastOrNull(),
+                        codeHint = "Group · ${group.members.size + 1} people",
+                        unread = unreadCount(messages[group.chatId], readTimes[group.chatId] ?: 0L),
+                    ) { onOpenGroup(group.chatId) }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+            }
             items(contacts, key = { it.idHex }) { contact ->
                 SwipeToDeleteRow(onDelete = { deleteTarget = contact }) {
                     ContactRow(
                         contact,
                         messages[contact.idHex]?.lastOrNull(),
                         codeHint = if (contact.name in duplicateNames) contact.idHex.take(8) else null,
+                        unread = unreadCount(messages[contact.idHex], readTimes[contact.idHex] ?: 0L),
                     ) { onOpen(contact.idHex) }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
@@ -466,6 +511,32 @@ private fun ChatsScreen(
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    deleteGroup?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteGroup = null },
+            title = { Text("Delete ${target.name}?") },
+            text = { Text("The group and its messages are deleted from this phone only. Other members keep it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteGroup = null
+                    repo.removeGroup(target.chatId)
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteGroup = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (showNewGroup) {
+        NewGroupDialog(
+            repo,
+            onDismiss = { showNewGroup = false },
+            onCreated = { chatId ->
+                showNewGroup = false
+                onOpenGroup(chatId)
+            },
         )
     }
 
@@ -591,6 +662,8 @@ private fun RequestScreen(repo: Repository, id: String, onBack: () -> Unit, onAc
     val sameName = contacts.firstOrNull { it.name == request?.name && it.idHex != id }
 
     LaunchedEffect(request == null) { if (request == null) onBack() }
+    val inForeground by repo.foreground.collectAsState()
+    LaunchedEffect(id, messages.size, inForeground) { repo.markRead(id) }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -642,7 +715,7 @@ private fun RequestScreen(repo: Repository, id: String, onBack: () -> Unit, onAc
 }
 
 @Composable
-private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, onClick: () -> Unit) {
+private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, unread: Int = 0, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -658,11 +731,28 @@ private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, o
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                fontWeight = if (unread > 0) FontWeight.Medium else FontWeight.Normal,
             )
         }
-        if (last != null) {
-            Spacer(Modifier.size(12.dp))
-            Text(formatTime(last.ts), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(horizontalAlignment = Alignment.End) {
+            if (last != null) {
+                Spacer(Modifier.size(12.dp))
+                Text(formatTime(last.ts), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (unread > 0) {
+                Box(
+                    Modifier.padding(top = 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (unread > 99) "99+" else unread.toString(),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
         }
     }
 }
@@ -753,6 +843,8 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
     LaunchedEffect(contact == null) { if (contact == null) onBack() }
+    val inForeground by repo.foreground.collectAsState()
+    LaunchedEffect(contactId, messages.size, inForeground) { repo.markRead(contactId) }
 
     // Someone nearby with this contact's name but a different code: probably the same person after a reinstall.
     val nearby by repo.nearby.collectAsState()
@@ -848,12 +940,293 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
 }
 
 @Composable
-private fun Bubble(msg: Msg) {
+private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit) {
+    val groups by repo.groups.collectAsState()
+    val all by repo.messages.collectAsState()
+    val contacts by repo.contacts.collectAsState()
+    val group = groups.firstOrNull { it.chatId == chatId }
+    val messages = all[chatId].orEmpty()
+    var text by remember { mutableStateOf("") }
+    var confirmRemove by remember { mutableStateOf(false) }
+    val bytes = text.toByteArray(Charsets.UTF_8).size
+
+    LaunchedEffect(group == null) { if (group == null) onBack() }
+    val inForeground by repo.foreground.collectAsState()
+    LaunchedEffect(chatId, messages.size, inForeground) { repo.markRead(chatId) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    group?.name.orEmpty(),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val people = group?.members.orEmpty().joinToString { m ->
+                    contacts.firstOrNull { it.idHex == m.idHex }?.name ?: repo.nameOf(m.idHex)
+                }
+                Text(
+                    "You, $people",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(onClick = { confirmRemove = true }) {
+                Text("Delete", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            reverseLayout = true,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(messages.asReversed(), key = { it.id }) { Bubble(it, senderName = repo.nameOf(it.senderId)) }
+        }
+        if (bytes > 120) {
+            Text(
+                "$bytes / ${Repository.MAX_TEXT_BYTES}",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.End).padding(end = 20.dp),
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextField(
+                value = text,
+                onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) text = it },
+                placeholder = { Text("Message the group") },
+                colors = fieldColors(),
+                shape = RoundedCornerShape(20.dp),
+                maxLines = 4,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    repo.sendGroupMessage(chatId, text)
+                    text = ""
+                },
+                enabled = text.isNotBlank(),
+            ) { Text("Send") }
+        }
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Delete ${group?.name.orEmpty()}?") },
+            text = { Text("The group and its messages are deleted from this phone only. Other members keep it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    repo.removeGroup(chatId)
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun NewGroupDialog(repo: Repository, onDismiss: () -> Unit, onCreated: (String) -> Unit) {
+    val context = LocalContext.current
+    val contacts by repo.contacts.collectAsState()
+    var name by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New group") },
+        text = {
+            Column {
+                TextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 16) name = it },
+                    placeholder = { Text("Group name") },
+                    singleLine = true,
+                    colors = fieldColors(),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Pick ${Group.MIN_OTHERS} to ${Group.MAX_OTHERS} of your contacts. Each one must also have you as a contact.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                    if (contacts.size < Group.MIN_OTHERS) {
+                        Text("Add at least ${Group.MIN_OTHERS} contacts first.", modifier = Modifier.padding(top = 8.dp))
+                    }
+                    contacts.forEach { c ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                selected = if (c.idHex in selected) selected - c.idHex else selected + c.idHex
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = c.idHex in selected, onCheckedChange = null)
+                            Spacer(Modifier.size(8.dp))
+                            Text(c.name, modifier = Modifier.padding(vertical = 10.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val error = repo.createGroup(name, selected.toList())
+                    if (error != null) {
+                        Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                    } else {
+                        onCreated(repo.groups.value.last().chatId)
+                    }
+                },
+                enabled = name.isNotBlank() && selected.size in Group.MIN_OTHERS..Group.MAX_OTHERS,
+            ) { Text("Create") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun BackupDialog(repo: Repository, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var pass by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Back up my identity") },
+        text = {
+            Column {
+                Text(
+                    "Creates a code with your key, name, contacts and groups, locked with a passphrase. " +
+                        "Keep the code and the passphrase safe: anyone who has both can pretend to be you. " +
+                        "Chats are not included.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                TextField(
+                    value = pass, onValueChange = { pass = it },
+                    placeholder = { Text("Passphrase (${Backup.MIN_PASSPHRASE}+ characters)") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    colors = fieldColors(), shape = RoundedCornerShape(12.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                TextField(
+                    value = again, onValueChange = { again = it },
+                    placeholder = { Text("Passphrase again") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    colors = fieldColors(), shape = RoundedCornerShape(12.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && pass.length >= Backup.MIN_PASSPHRASE && pass == again,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        val code = withContext(Dispatchers.Default) { repo.createBackup(pass) }
+                        clipboard.setText(AnnotatedString(code))
+                        Toast.makeText(context, "Backup code copied", Toast.LENGTH_SHORT).show()
+                        try {
+                            context.startActivity(
+                                Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code),
+                                    "Save your backup code",
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        } catch (_: Exception) {
+                        }
+                        onDismiss()
+                    }
+                },
+            ) { Text(if (busy) "Working…" else "Create backup") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var code by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Restore from backup") },
+        text = {
+            Column {
+                Text(
+                    "Paste your backup code and its passphrase. OFFGRID closes afterwards: open it again.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                TextField(
+                    value = code, onValueChange = { code = it },
+                    placeholder = { Text("offgrid-backup:1:…") },
+                    singleLine = true, colors = fieldColors(), shape = RoundedCornerShape(12.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                TextField(
+                    value = pass, onValueChange = { pass = it },
+                    placeholder = { Text("Passphrase") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    colors = fieldColors(), shape = RoundedCornerShape(12.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && code.isNotBlank() && pass.isNotEmpty(),
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        val error = withContext(Dispatchers.Default) { repo.restoreBackup(pass, code) }
+                        if (error != null) {
+                            busy = false
+                            Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, "Restored. Open OFFGRID again.", Toast.LENGTH_LONG).show()
+                            delay(1500)
+                            exitProcess(0)
+                        }
+                    }
+                },
+            ) { Text(if (busy) "Working…" else "Restore") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun Bubble(msg: Msg, senderName: String? = null) {
     val outgoing = msg.outgoing
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
     ) {
+        if (senderName != null && !outgoing) {
+            Text(
+                senderName,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
         Box(
             Modifier
                 .widthIn(max = 280.dp)
@@ -885,6 +1258,9 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
     val context = LocalContext.current
     val card = remember(name) { repo.myCard() }
     var confirmSos by remember { mutableStateOf(false) }
+    var showBackup by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf(false) }
+    var showRestore by remember { mutableStateOf(false) }
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         repo.sendSos()
     }
@@ -933,6 +1309,22 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
         Spacer(Modifier.height(40.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         Spacer(Modifier.height(16.dp))
+        Text("Backup", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(
+            "Reinstalling the app or changing phone creates a new identity. Save a backup first and restore it " +
+                "afterwards, so your contacts do not have to accept you again.",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Row {
+            TextButton(onClick = { showBackup = true }) { Text("Back up identity") }
+            TextButton(onClick = { confirmRestore = true }) { Text("Restore backup") }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Spacer(Modifier.height(16.dp))
         Text("Feedback and support", fontSize = 14.sp, fontWeight = FontWeight.Medium)
         Text(
             "OFFGRID is a first version made by Sahilpreet, so some things will break. " +
@@ -958,6 +1350,23 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
         if (version.isNotEmpty()) {
             Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+
+    if (showBackup) BackupDialog(repo, onDismiss = { showBackup = false })
+    if (showRestore) RestoreDialog(repo, onDismiss = { showRestore = false })
+    if (confirmRestore) {
+        AlertDialog(
+            onDismissRequest = { confirmRestore = false },
+            title = { Text("Restore a backup?") },
+            text = { Text("This replaces this phone's identity, contacts and groups. Current chats are deleted.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRestore = false
+                    showRestore = true
+                }) { Text("Continue", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel") } },
+        )
     }
 
     if (confirmSos) {

@@ -42,9 +42,32 @@ class Identity(context: Context) {
         idHex = Hex.encode(id)
     }
 
+    /** Private and public key as base64, for the password-protected backup. */
+    fun exportKeys(): Pair<String, String> =
+        Base64.getEncoder().encodeToString(privateKey.encoded) to Base64.getEncoder().encodeToString(publicRaw)
+
     /** Shared AES key for a conversation with [contactPublicRaw]. */
     fun sharedKey(contactPublicRaw: ByteArray): ByteArray =
         keyCache.getOrPut(Hex.encode(contactPublicRaw)) {
             Crypto.deriveKey(privateKey, publicRaw, contactPublicRaw)
         }
+
+    companion object {
+        /** True when [priv] and [pub] (base64) are a usable key pair. */
+        fun isValid(priv: String, pub: String): Boolean = try {
+            val key = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(priv)))
+            val raw = Base64.getDecoder().decode(pub)
+            Crypto.rawToPublic(raw)
+            // the same key pair must agree with itself
+            Crypto.deriveKey(key, raw, raw).isNotEmpty()
+        } catch (e: Exception) {
+            false
+        }
+
+        /** Replaces the stored identity. Takes effect when the app next starts. */
+        fun write(context: Context, priv: String, pub: String) {
+            context.getSharedPreferences("identity", Context.MODE_PRIVATE).edit()
+                .putString("priv", priv).putString("pub", pub).commit()
+        }
+    }
 }

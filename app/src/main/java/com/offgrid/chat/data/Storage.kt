@@ -18,23 +18,24 @@ class Storage(private val dir: File) {
         get() = read("name.txt").trim()
         set(value) = write("name.txt", value.trim())
 
-    fun loadContacts(): List<Contact> = parse("contacts.json") { o ->
+    fun loadContacts(): List<Contact> = decodeContacts(read("contacts.json"))
+
+    fun saveContacts(list: List<Contact>) = write("contacts.json", encodeContacts(list))
+
+    fun encodeContacts(list: List<Contact>): String = JSONArray().also { arr ->
+        list.forEach {
+            arr.put(
+                JSONObject()
+                    .put("id", it.idHex)
+                    .put("name", it.name)
+                    .put("pub", Base64.getEncoder().encodeToString(it.pub)),
+            )
+        }
+    }.toString()
+
+    fun decodeContacts(text: String): List<Contact> = parseText(text) { o ->
         Contact(o.getString("id"), o.getString("name"), Base64.getDecoder().decode(o.getString("pub")))
     }
-
-    fun saveContacts(list: List<Contact>) = write(
-        "contacts.json",
-        JSONArray().also { arr ->
-            list.forEach {
-                arr.put(
-                    JSONObject()
-                        .put("id", it.idHex)
-                        .put("name", it.name)
-                        .put("pub", Base64.getEncoder().encodeToString(it.pub)),
-                )
-            }
-        }.toString(),
-    )
 
     fun loadRequests(): List<MessageRequest> = parse("requests.json") { o ->
         MessageRequest(o.getString("id"), o.getString("name"), Base64.getDecoder().decode(o.getString("pub")))
@@ -54,6 +55,53 @@ class Storage(private val dir: File) {
         }.toString(),
     )
 
+    fun loadGroups(): List<Group> = decodeGroups(read("groups.json"))
+
+    fun saveGroups(list: List<Group>) = write("groups.json", encodeGroups(list))
+
+    fun encodeGroups(list: List<Group>): String = JSONArray().also { arr ->
+        list.forEach { g ->
+            arr.put(
+                JSONObject().put("id", g.idHex).put("name", g.name).put(
+                    "m",
+                    JSONArray().also { m ->
+                        g.members.forEach {
+                            m.put(JSONObject().put("id", it.idHex).put("pub", Base64.getEncoder().encodeToString(it.pub)))
+                        }
+                    },
+                ),
+            )
+        }
+    }.toString()
+
+    fun decodeGroups(text: String): List<Group> = parseText(text) { o ->
+        val members = o.getJSONArray("m")
+        Group(
+            o.getString("id"), o.getString("name"),
+            (0 until members.length()).map {
+                val m = members.getJSONObject(it)
+                GroupMember(m.getString("id"), Base64.getDecoder().decode(m.getString("pub")))
+            },
+        )
+    }
+
+    /** When each conversation was last opened (millis). Messages newer than this count as unread. */
+    fun readTimesExist(): Boolean = File(dir, "read.json").exists()
+
+    fun loadReadTimes(): Map<String, Long> =
+        parse("read.json") { o -> o.getString("c") to o.getLong("t") }.toMap()
+
+    fun saveReadTimes(map: Map<String, Long>) = write(
+        "read.json",
+        JSONArray().also { arr -> map.forEach { (c, t) -> arr.put(JSONObject().put("c", c).put("t", t)) } }.toString(),
+    )
+
+    /** Deletes everything (used before a restore replaces this phone's identity). */
+    @Synchronized
+    fun wipe() {
+        dir.listFiles()?.forEach { it.delete() }
+    }
+
     fun loadBlocked(): List<String> = parse("blocked.json") { o -> o.getString("id") }
 
     fun saveBlocked(list: Collection<String>) = write(
@@ -65,6 +113,7 @@ class Storage(private val dir: File) {
         Msg(
             o.getString("id"), o.getString("c"), o.getString("t"),
             o.getBoolean("o"), o.getLong("ts"), o.getBoolean("d"),
+            senderId = if (o.has("s")) o.getString("s") else null,
         )
     }
 
@@ -75,7 +124,8 @@ class Storage(private val dir: File) {
                 arr.put(
                     JSONObject()
                         .put("id", it.id).put("c", it.contactId).put("t", it.text)
-                        .put("o", it.outgoing).put("ts", it.ts).put("d", it.delivered),
+                        .put("o", it.outgoing).put("ts", it.ts).put("d", it.delivered)
+                        .also { o -> if (it.senderId != null) o.put("s", it.senderId) },
                 )
             }
         }.toString(),
@@ -117,8 +167,9 @@ class Storage(private val dir: File) {
         }.toString(),
     )
 
-    private fun <T> parse(file: String, build: (JSONObject) -> T): List<T> {
-        val text = read(file)
+    private fun <T> parse(file: String, build: (JSONObject) -> T): List<T> = parseText(read(file), build)
+
+    private fun <T> parseText(text: String, build: (JSONObject) -> T): List<T> {
         if (text.isBlank()) return emptyList()
         return try {
             val arr = JSONArray(text)

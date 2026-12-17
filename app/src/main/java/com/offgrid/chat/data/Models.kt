@@ -18,7 +18,26 @@ data class Msg(
     val outgoing: Boolean,
     val ts: Long,
     val delivered: Boolean,
+    /** In a group chat: who wrote an incoming message (node id hex). Null in one-to-one chats. */
+    val senderId: String? = null,
 )
+
+/** One other person in a group. Their key is all that is needed to encrypt to them. */
+class GroupMember(val idHex: String, val pub: ByteArray)
+
+/**
+ * A group is only known to its members' phones: a group message is sent as one encrypted DM to every member.
+ * [members] never contains this phone. Its chat is stored under [chatId].
+ */
+class Group(val idHex: String, val name: String, val members: List<GroupMember>) {
+    val chatId: String get() = GROUP_PREFIX + idHex
+
+    companion object {
+        const val GROUP_PREFIX = "g_"
+        const val MAX_OTHERS = 5
+        const val MIN_OTHERS = 2
+    }
+}
 
 data class SosAlert(
     val id: String,
