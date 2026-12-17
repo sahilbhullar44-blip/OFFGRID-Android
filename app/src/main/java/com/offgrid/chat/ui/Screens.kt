@@ -506,12 +506,17 @@ private fun NearbyScreen(repo: Repository, onBack: () -> Unit, onOpenChat: (Stri
                     Column(Modifier.weight(1f)) {
                         Text(peer.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         Text("Code ${peer.code}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!isContact && contacts.any { it.name == peer.name }) {
+                        val sameName = if (isContact) null else contacts.firstOrNull { it.name == peer.name }
+                        if (sameName != null) {
                             Text(
-                                "Same name as a contact you have. If they reinstalled the app this is a new code. Remove the old contact.",
+                                "Same name as your contact (code ${sameName.idHex.take(8)}). If they reinstalled the app, this is a new code.",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.error,
                             )
+                            TextButton(onClick = {
+                                repo.replaceContact(sameName.idHex, peer.idHex)
+                                onOpenChat(peer.idHex)
+                            }) { Text("Same person: replace old contact", fontSize = 13.sp) }
                         }
                     }
                     Text(if (isContact) "Open" else "Message", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
@@ -526,8 +531,10 @@ private fun NearbyScreen(repo: Repository, onBack: () -> Unit, onOpenChat: (Stri
 private fun RequestScreen(repo: Repository, id: String, onBack: () -> Unit, onAccepted: (String) -> Unit) {
     val requests by repo.requests.collectAsState()
     val all by repo.messages.collectAsState()
+    val contacts by repo.contacts.collectAsState()
     val request = requests.firstOrNull { it.idHex == id }
     val messages = all[id].orEmpty()
+    val sameName = contacts.firstOrNull { it.name == request?.name && it.idHex != id }
 
     LaunchedEffect(request == null) { if (request == null) onBack() }
 
@@ -557,6 +564,15 @@ private fun RequestScreen(repo: Repository, id: String, onBack: () -> Unit, onAc
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(messages.asReversed(), key = { it.id }) { Bubble(it) }
+        }
+        if (sameName != null) {
+            OutlinedButton(
+                onClick = {
+                    repo.replaceContact(sameName.idHex, id)
+                    onAccepted(id)
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            ) { Text("Same person as ${sameName.name} (code ${sameName.idHex.take(8)}): replace") }
         }
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = { repo.blockRequest(id) }, modifier = Modifier.weight(1f)) { Text("Block") }

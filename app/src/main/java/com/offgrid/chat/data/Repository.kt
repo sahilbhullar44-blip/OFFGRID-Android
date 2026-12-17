@@ -167,6 +167,35 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         return null
     }
 
+    /**
+     * The same person came back with a new key (for example after reinstalling the app).
+     * Moves the old chat to the new code and removes the old contact. The user confirms this in the UI.
+     */
+    fun replaceContact(oldId: String, newId: String) {
+        if (oldId == newId) return
+        val nearby = _nearby.value.firstOrNull { it.idHex == newId }
+        val request = _requests.value.firstOrNull { it.idHex == newId }
+        val existing = _contacts.value.firstOrNull { it.idHex == newId }
+        val name = existing?.name ?: nearby?.name ?: request?.name ?: return
+        val pub = existing?.pub ?: nearby?.pub ?: request?.pub ?: return
+        _contacts.update { list ->
+            val kept = list.filter { it.idHex != oldId && it.idHex != newId }
+            kept + Contact(newId, name, pub)
+        }
+        _messages.update { map ->
+            val moved = map[oldId].orEmpty().map { it.copy(contactId = newId) }
+            val merged = (map[newId].orEmpty() + moved).sortedBy { it.ts }.takeLast(MAX_MESSAGES_PER_CONTACT)
+            (map - oldId) + (newId to merged)
+        }
+        clearRequest(newId)
+        if (_blocked.value.contains(newId)) {
+            _blocked.update { it - newId }
+            scheduleSave(saveBlocked)
+        }
+        scheduleSave(saveContacts)
+        scheduleSave(saveMessages)
+    }
+
     fun acceptRequest(idHex: String) {
         val request = _requests.value.firstOrNull { it.idHex == idHex } ?: return
         if (_contacts.value.none { it.idHex == idHex }) {
