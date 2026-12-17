@@ -39,6 +39,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -222,6 +224,14 @@ private fun Shell(repo: Repository) {
 
     BackHandler(enabled = screen !is Screen.Chats) { screen = Screen.Chats }
 
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val meshError by repo.meshError.collectAsState()
     var notificationsOn by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     LaunchedEffect(Unit) {
@@ -1357,6 +1367,8 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
         repo.sendSos()
     }
 
+    var menuOpen by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1399,40 +1411,6 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
         }
 
         Spacer(Modifier.height(32.dp))
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-            Text("Backup", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Text(
-                "Save your identity before reinstalling.",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { showBackup = true }) { Text("Save", fontSize = 13.sp) }
-                OutlinedButton(onClick = { confirmRestore = true }) { Text("Restore", fontSize = 13.sp) }
-            }
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-            Text("Support", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Text(
-                "Found a bug or want something new? Tell me.",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedButton(
-                onClick = {
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
-                    } catch (e: Exception) {
-                        Toast.makeText(context, "Could not open the link. It needs internet.", Toast.LENGTH_LONG).show()
-                    }
-                },
-                modifier = Modifier.padding(top = 4.dp),
-            ) { Text("Instagram", fontSize = 13.sp) }
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Spacer(Modifier.height(12.dp))
         val version = remember {
             try {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -1443,6 +1421,29 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
         if (version.isNotEmpty()) {
             Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+
+    Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp)) {
+        TextButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 26.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(text = { Text("Back up identity") }, onClick = {
+                menuOpen = false
+                showBackup = true
+            })
+            DropdownMenuItem(text = { Text("Restore backup") }, onClick = {
+                menuOpen = false
+                confirmRestore = true
+            })
+            DropdownMenuItem(text = { Text("Support (Instagram)") }, onClick = {
+                menuOpen = false
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Could not open the link. It needs internet.", Toast.LENGTH_LONG).show()
+                }
+            })
+        }
+    }
     }
 
     if (showBackup) BackupDialog(repo, onDismiss = { showBackup = false })

@@ -19,13 +19,14 @@ class OffgridApp : Application() {
     private fun createChannels() {
         if (Build.VERSION.SDK_INT < 26) return
         val nm = getSystemService(NotificationManager::class.java)
+        nm.deleteNotificationChannel("messages") // old, quieter channel from earlier versions
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_MESH, "Mesh status", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Shown while OFFGRID is relaying messages"
             },
         )
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH),
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_SOS, "SOS alerts", NotificationManager.IMPORTANCE_HIGH),
@@ -34,7 +35,7 @@ class OffgridApp : Application() {
 
     companion object {
         const val CHANNEL_MESH = "mesh"
-        const val CHANNEL_MESSAGES = "messages"
+        const val CHANNEL_MESSAGES = "chat"
         const val CHANNEL_SOS = "sos"
     }
 }
