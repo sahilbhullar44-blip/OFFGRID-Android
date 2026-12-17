@@ -254,6 +254,23 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
     }
 
+    /**
+     * Admin: ends the group for everyone. Member: tells the admin, who updates the others.
+     * Either way the group and its messages are deleted from this phone.
+     */
+    fun leaveGroup(chatId: String) {
+        val group = _groups.value.firstOrNull { it.chatId == chatId } ?: return
+        val gid = Hex.decode(group.idHex)
+        handler.post {
+            if (isAdmin(group)) {
+                group.members.forEach { sendEncrypted(it, Envelope.encodeRemoved(gid)) }
+            } else {
+                group.members.firstOrNull { it.idHex == group.adminId }?.let { sendEncrypted(it, Envelope.encodeLeft(gid)) }
+            }
+        }
+        removeGroup(chatId)
+    }
+
     fun removeGroup(chatId: String) {
         _groups.update { list -> list.filter { it.chatId != chatId } }
         _messages.update { it - chatId }
@@ -632,6 +649,20 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 }
                 _groups.update { list -> list.map { if (it.idHex == gid) Group(gid, it.name, members, it.adminId) else it } }
                 scheduleSave(saveGroups)
+                true
+            }
+            is Envelope.Left -> {
+                val gid = Hex.encode(body.groupId)
+                val group = _groups.value.firstOrNull { it.idHex == gid } ?: return true
+                if (!isAdmin(group) || group.members.none { it.idHex == senderHex }) return true
+                val updated = Group(gid, group.name, group.members.filter { it.idHex != senderHex }, group.adminId)
+                if (updated.members.isEmpty()) {
+                    removeGroup(group.chatId) // everyone else left
+                } else {
+                    _groups.update { list -> list.map { if (it.idHex == gid) updated else it } }
+                    scheduleSave(saveGroups)
+                    broadcastUpdate(updated, except = null)
+                }
                 true
             }
             is Envelope.Removed -> {

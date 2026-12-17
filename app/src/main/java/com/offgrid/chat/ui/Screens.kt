@@ -517,12 +517,12 @@ private fun ChatsScreen(
     deleteGroup?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteGroup = null },
-            title = { Text("Delete ${target.name}?") },
-            text = { Text("The group and its messages are deleted from this phone only. Other members keep it.") },
+            title = { Text((if (repo.isAdmin(target)) "Delete " else "Leave ") + target.name + "?") },
+            text = { Text(if (repo.isAdmin(target)) "You are the admin: the group ends for everyone." else "You leave the group and its messages are deleted from this phone.") },
             confirmButton = {
                 TextButton(onClick = {
                     deleteGroup = null
-                    repo.removeGroup(target.chatId)
+                    repo.leaveGroup(target.chatId)
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleteGroup = null }) { Text("Cancel") } },
@@ -981,7 +981,11 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 Text("Members", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(onClick = { confirmRemove = true }) {
-                Text("Delete", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (group != null && repo.isAdmin(group)) "Delete" else "Leave",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -1026,13 +1030,13 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Delete ${group?.name.orEmpty()}?") },
-            text = { Text("The group and its messages are deleted from this phone only. Other members keep it.") },
+            title = { Text((if (group != null && repo.isAdmin(group)) "Delete " else "Leave ") + group?.name.orEmpty() + "?") },
+            text = { Text(if (group != null && repo.isAdmin(group)) "You are the admin: the group ends for everyone." else "You leave the group and its messages are deleted from this phone.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRemove = false
-                    repo.removeGroup(chatId)
-                }) { Text("Delete") }
+                    repo.leaveGroup(chatId)
+                }) { Text(if (group != null && repo.isAdmin(group)) "Delete" else "Leave") }
             },
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
         )

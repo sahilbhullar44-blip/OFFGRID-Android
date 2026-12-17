@@ -9,6 +9,7 @@ package com.offgrid.chat.mesh
  *   group text  0x01 | group id (8) | UTF-8 bytes
  *   update      0x03 | group id (8) | key count (0-5) | key count x public key (65)   (admin to members: the full member list without the receiver and without the admin)
  *   removed     0x04 | group id (8)   (admin to a member who was taken out)
+ *   left        0x05 | group id (8)   (member to admin: I left; admin to nobody else)
  *   invite      0x02 | group id (8) | key count (1) | name length (1) | name | key count x public key (65)
  *
  * The keys in an invite are the other members of the group (never the receiver), so the receiver can encrypt to them.
@@ -18,6 +19,7 @@ object Envelope {
     const val INVITE: Byte = 2
     const val UPDATE: Byte = 3
     const val REMOVED: Byte = 4
+    const val LEFT: Byte = 5
     const val GROUP_ID_SIZE = 8
     const val KEY_SIZE = 65
     const val MAX_NAME_BYTES = 16
@@ -28,6 +30,7 @@ object Envelope {
     class GroupText(val groupId: ByteArray, val text: String) : Body
     class Update(val groupId: ByteArray, val memberKeys: List<ByteArray>) : Body
     class Removed(val groupId: ByteArray) : Body
+    class Left(val groupId: ByteArray) : Body
     class Invite(val groupId: ByteArray, val name: String, val memberKeys: List<ByteArray>) : Body
 
     fun encodeText(text: String): ByteArray = text.toByteArray(Charsets.UTF_8)
@@ -51,6 +54,11 @@ object Envelope {
         var out = byteArrayOf(UPDATE) + groupId + byteArrayOf(memberKeys.size.toByte())
         memberKeys.forEach { out += it }
         return out
+    }
+
+    fun encodeLeft(groupId: ByteArray): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE)
+        return byteArrayOf(LEFT) + groupId
     }
 
     fun encodeRemoved(groupId: ByteArray): ByteArray {
@@ -77,6 +85,7 @@ object Envelope {
                     },
                 )
             }
+            LEFT -> if (plain.size != 1 + GROUP_ID_SIZE) null else Left(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             REMOVED -> if (plain.size != 1 + GROUP_ID_SIZE) null else Removed(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             INVITE -> {
                 if (plain.size < 1 + GROUP_ID_SIZE + 2) return null

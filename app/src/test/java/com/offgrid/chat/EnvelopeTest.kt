@@ -48,6 +48,7 @@ class EnvelopeTest {
         assertArrayEquals(keys[1], u.memberKeys[1])
         assertEquals(0, (Envelope.decode(Envelope.encodeUpdate(gid, emptyList())) as Envelope.Update).memberKeys.size)
         assertArrayEquals(gid, (Envelope.decode(Envelope.encodeRemoved(gid)) as Envelope.Removed).groupId)
+        assertArrayEquals(gid, (Envelope.decode(Envelope.encodeLeft(gid)) as Envelope.Left).groupId)
         assertNull(Envelope.decode(Envelope.encodeRemoved(gid) + byteArrayOf(0)))
         val bad = Envelope.encodeUpdate(gid, keys)
         assertNull(Envelope.decode(bad.copyOf(bad.size - 1)))
