@@ -1398,40 +1398,41 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
             )
         }
 
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(32.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Spacer(Modifier.height(16.dp))
-        Text("Backup", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        Text(
-            "Reinstalling the app or changing phone creates a new identity. Save a backup first and restore it " +
-                "afterwards, so your contacts do not have to accept you again.",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        Row {
-            TextButton(onClick = { showBackup = true }) { Text("Back up identity") }
-            TextButton(onClick = { confirmRestore = true }) { Text("Restore backup") }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Spacer(Modifier.height(16.dp))
-        Text("Feedback and support", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        Text(
-            "OFFGRID is a first version made by Sahilpreet, so some things will break. " +
-                "Tell me what failed or what you want next. It helps a lot.",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        TextButton(onClick = {
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
-            } catch (e: Exception) {
-                Toast.makeText(context, "Could not open the link. It needs internet.", Toast.LENGTH_LONG).show()
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+            Text("Backup", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(
+                "Save your identity before reinstalling.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { showBackup = true }) { Text("Save", fontSize = 13.sp) }
+                OutlinedButton(onClick = { confirmRestore = true }) { Text("Restore", fontSize = 13.sp) }
             }
-        }) { Text("Message on Instagram") }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+            Text("Support", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(
+                "Found a bug or want something new? Tell me.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Could not open the link. It needs internet.", Toast.LENGTH_LONG).show()
+                    }
+                },
+                modifier = Modifier.padding(top = 4.dp),
+            ) { Text("Instagram", fontSize = 13.sp) }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Spacer(Modifier.height(12.dp))
         val version = remember {
             try {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
