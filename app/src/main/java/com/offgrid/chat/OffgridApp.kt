@@ -19,10 +19,15 @@ class OffgridApp : Application() {
     private fun createChannels() {
         if (Build.VERSION.SDK_INT < 26) return
         val nm = getSystemService(NotificationManager::class.java)
+        nm.deleteNotificationChannel("mesh") // old low-importance channel: its icon was hidden
         nm.deleteNotificationChannel("messages") // old, quieter channel from earlier versions
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_MESH, "Mesh status", NotificationManager.IMPORTANCE_LOW).apply {
+            // Default importance (not low) so the status bar shows the app icon; no sound or vibration.
+            NotificationChannel(CHANNEL_MESH, "Mesh status", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Shown while OFFGRID is relaying messages"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
             },
         )
         nm.createNotificationChannel(
@@ -34,7 +39,7 @@ class OffgridApp : Application() {
     }
 
     companion object {
-        const val CHANNEL_MESH = "mesh"
+        const val CHANNEL_MESH = "mesh2"
         const val CHANNEL_MESSAGES = "chat"
         const val CHANNEL_SOS = "sos"
     }
