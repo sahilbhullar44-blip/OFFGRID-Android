@@ -380,6 +380,9 @@ private fun ChatsScreen(
         nearby.associate { it.idHex to it.name } + requests.associate { it.idHex to it.name } +
             contacts.associate { it.idHex to it.name }
     }
+    val duplicateNames = remember(contacts) {
+        contacts.groupBy { it.name }.filter { it.value.size > 1 }.keys
+    }
     val peers by repo.peerCount.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
 
@@ -414,7 +417,11 @@ private fun ChatsScreen(
                     )
                 }
                 items(requests, key = { "request-" + it.idHex }) { request ->
-                    ContactRow(Contact(request.idHex, request.name, request.pub), messages[request.idHex]?.lastOrNull()) {
+                    ContactRow(
+                        Contact(request.idHex, request.name, request.pub),
+                        messages[request.idHex]?.lastOrNull(),
+                        codeHint = request.idHex.take(8),
+                    ) {
                         onRequest(request.idHex)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
@@ -430,7 +437,11 @@ private fun ChatsScreen(
                 }
             }
             items(contacts, key = { it.idHex }) { contact ->
-                ContactRow(contact, messages[contact.idHex]?.lastOrNull()) { onOpen(contact.idHex) }
+                ContactRow(
+                    contact,
+                    messages[contact.idHex]?.lastOrNull(),
+                    codeHint = if (contact.name in duplicateNames) contact.idHex.take(8) else null,
+                ) { onOpen(contact.idHex) }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
             }
         }
@@ -495,6 +506,13 @@ private fun NearbyScreen(repo: Repository, onBack: () -> Unit, onOpenChat: (Stri
                     Column(Modifier.weight(1f)) {
                         Text(peer.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         Text("Code ${peer.code}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!isContact && contacts.any { it.name == peer.name }) {
+                            Text(
+                                "Same name as a contact you have. If they reinstalled the app this is a new code. Remove the old contact.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                     Text(if (isContact) "Open" else "Message", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
                 }
@@ -554,13 +572,16 @@ private fun RequestScreen(repo: Repository, id: String, onBack: () -> Unit, onAc
 }
 
 @Composable
-private fun ContactRow(contact: Contact, last: Msg?, onClick: () -> Unit) {
+private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(contact.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            if (codeHint != null) {
+                Text("Code $codeHint", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Text(
                 last?.let { (if (it.outgoing) "You: " else "") + it.text } ?: "No messages yet",
                 fontSize = 14.sp,
@@ -666,14 +687,20 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
-            Text(
-                contact?.name.orEmpty(),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    contact?.name.orEmpty(),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "Code " + contactId.take(8),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             TextButton(onClick = { confirmRemove = true }) {
                 Text("Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

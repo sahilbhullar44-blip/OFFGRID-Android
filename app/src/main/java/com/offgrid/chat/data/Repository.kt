@@ -360,6 +360,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     private fun publishNearby() {
         _nearby.value = linkPeers.values.distinctBy { it.idHex }.sortedBy { it.name.lowercase() }
+        refreshPeopleCount()
+    }
+
+    /** People, not links: one phone with two links counts once; links that have not introduced themselves yet count one each. */
+    private fun refreshPeopleCount() {
+        val links = transport?.peers()?.size ?: 0
+        val introduced = linkPeers.size
+        _peers.value = linkPeers.values.map { it.idHex }.toSet().size + (links - introduced).coerceAtLeast(0)
     }
 
     override fun onSos(packet: Packet) {
@@ -405,15 +413,17 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     // ------------------------------------------------------------ BleTransport.Listener
 
     override fun onPeerUp(peer: String) {
-        _peers.value = transport?.peers()?.size ?: 0
-        handler.post { router.onPeerConnected(peer) }
+        handler.post {
+            router.onPeerConnected(peer)
+            refreshPeopleCount()
+        }
     }
 
     override fun onPeerDown(peer: String) {
-        _peers.value = transport?.peers()?.size ?: 0
         handler.post {
             router.onPeerDisconnected(peer)
-            if (linkPeers.remove(peer) != null) publishNearby()
+            linkPeers.remove(peer)
+            publishNearby()
         }
     }
 
