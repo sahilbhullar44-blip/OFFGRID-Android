@@ -1366,6 +1366,16 @@ private val guideTopics = listOf(
         ),
     ),
     GuideTopic(
+        "Relay: helping the mesh",
+        listOf(
+            "A phone relays messages for others only if OFFGRID is installed and has been opened at least once. Open it once after installing, and give the permissions.",
+            "After that it keeps relaying in the background, even when you close the app or remove it from recents. You do not need to be a contact or be paired with anyone.",
+            "It stops if you force stop the app, switch Bluetooth off, or the phone restarts and blocks auto start. Then just open the app once again.",
+            "A phone that never opened OFFGRID cannot relay, even if its Bluetooth is on.",
+            "The more phones run OFFGRID, the bigger the mesh. Ask friends and family to install it and open it once.",
+        ),
+    ),
+    GuideTopic(
         "Keep it running",
         listOf(
             "Allow Nearby devices, Location and Notifications when asked.",
