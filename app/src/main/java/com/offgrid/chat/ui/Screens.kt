@@ -948,6 +948,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     val messages = all[chatId].orEmpty()
     var text by remember { mutableStateOf("") }
     var confirmRemove by remember { mutableStateOf(false) }
+    var showMembers by remember { mutableStateOf(false) }
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
     LaunchedEffect(group == null) { if (group == null) onBack() }
@@ -969,12 +970,15 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                     contacts.firstOrNull { it.idHex == m.idHex }?.name ?: repo.nameOf(m.idHex)
                 }
                 Text(
-                    "You, $people",
+                    (if (group != null && repo.isAdmin(group)) "You (admin), " else "You, ") + people,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            TextButton(onClick = { showMembers = true }) {
+                Text("Members", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(onClick = { confirmRemove = true }) {
                 Text("Delete", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1017,6 +1021,8 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
         }
     }
 
+    if (showMembers && group != null) MembersDialog(repo, group, onDismiss = { showMembers = false })
+
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
@@ -1029,6 +1035,88 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun MembersDialog(repo: Repository, group: Group, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val contacts by repo.contacts.collectAsState()
+    val admin = repo.isAdmin(group)
+    var adding by remember { mutableStateOf(false) }
+    var removeTarget by remember { mutableStateOf<String?>(null) }
+    val candidates = contacts.filter { c -> group.members.none { it.idHex == c.idHex } }
+    fun toast(error: String?) { if (error != null) Toast.makeText(context, error, Toast.LENGTH_SHORT).show() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (adding) "Add to ${group.name}" else "Members") },
+        text = {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                if (adding) {
+                    if (candidates.isEmpty()) Text("All your contacts are already in this group.")
+                    candidates.forEach { c ->
+                        Text(
+                            c.name,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                toast(repo.addGroupMember(group.chatId, c.idHex))
+                                adding = false
+                            }.padding(vertical = 12.dp),
+                        )
+                    }
+                } else {
+                    Text("You" + if (admin) " · admin" else "", modifier = Modifier.padding(vertical = 8.dp))
+                    group.members.forEach { m ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                repo.nameOf(m.idHex) + if (m.idHex == group.adminId) " · admin" else "",
+                                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                            )
+                            if (admin) {
+                                TextButton(onClick = { removeTarget = m.idHex }) {
+                                    Text("Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                    if (!admin) {
+                        Text(
+                            "Only the admin can add or remove people.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (adding) {
+                TextButton(onClick = { adding = false }) { Text("Back") }
+            } else if (admin && group.members.size < Group.MAX_OTHERS) {
+                TextButton(onClick = { adding = true }) { Text("Add member") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        },
+        dismissButton = if (adding || !(admin && group.members.size < Group.MAX_OTHERS)) null else {
+            { TextButton(onClick = onDismiss) { Text("Close") } }
+        },
+    )
+
+    removeTarget?.let { id ->
+        AlertDialog(
+            onDismissRequest = { removeTarget = null },
+            title = { Text("Remove ${repo.nameOf(id)}?") },
+            text = { Text("They are taken out of the group and can no longer read new messages.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removeTarget = null
+                    toast(repo.removeGroupMember(group.chatId, id))
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { removeTarget = null }) { Text("Cancel") } },
         )
     }
 }

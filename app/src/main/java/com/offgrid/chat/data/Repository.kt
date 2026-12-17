@@ -196,7 +196,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             val c = _contacts.value.firstOrNull { it.idHex == id } ?: return "A selected contact no longer exists."
             GroupMember(c.idHex, c.pub)
         }
-        val group = Group(Hex.encode(Crypto.randomBytes(Envelope.GROUP_ID_SIZE)), name, members)
+        val group = Group(Hex.encode(Crypto.randomBytes(Envelope.GROUP_ID_SIZE)), name, members, adminId = identity.idHex)
         _groups.update { it + group }
         scheduleSave(saveGroups)
         handler.post {
@@ -207,6 +207,51 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             }
         }
         return null
+    }
+
+    fun isAdmin(group: Group): Boolean = group.adminId == identity.idHex
+
+    /** Admin only. Adds one of your contacts to the group. Returns an error message, or null. */
+    fun addGroupMember(chatId: String, contactId: String): String? {
+        val group = _groups.value.firstOrNull { it.chatId == chatId } ?: return "Group not found."
+        if (!isAdmin(group)) return "Only the admin can add people."
+        if (group.members.size >= Group.MAX_OTHERS) return "A group has at most ${Group.MAX_OTHERS + 1} people."
+        if (group.members.any { it.idHex == contactId }) return "Already in the group."
+        val contact = _contacts.value.firstOrNull { it.idHex == contactId } ?: return "That contact no longer exists."
+        val added = GroupMember(contact.idHex, contact.pub)
+        val updated = Group(group.idHex, group.name, group.members + added, group.adminId)
+        _groups.update { list -> list.map { if (it.idHex == group.idHex) updated else it } }
+        scheduleSave(saveGroups)
+        handler.post {
+            sendEncrypted(added, Envelope.encodeInvite(Hex.decode(group.idHex), group.name, group.members.map { it.pub }))
+            broadcastUpdate(updated, except = added.idHex)
+        }
+        return null
+    }
+
+    /** Admin only. Takes a member out of the group. Returns an error message, or null. */
+    fun removeGroupMember(chatId: String, memberId: String): String? {
+        val group = _groups.value.firstOrNull { it.chatId == chatId } ?: return "Group not found."
+        if (!isAdmin(group)) return "Only the admin can remove people."
+        val removed = group.members.firstOrNull { it.idHex == memberId } ?: return "Not in the group."
+        if (group.members.size <= 1) return "A group needs at least two people. Delete it instead."
+        val updated = Group(group.idHex, group.name, group.members.filter { it.idHex != memberId }, group.adminId)
+        _groups.update { list -> list.map { if (it.idHex == group.idHex) updated else it } }
+        scheduleSave(saveGroups)
+        handler.post {
+            sendEncrypted(removed, Envelope.encodeRemoved(Hex.decode(group.idHex)))
+            broadcastUpdate(updated, except = null)
+        }
+        return null
+    }
+
+    /** Engine thread. Tells every member (except [except]) who is in the group now. */
+    private fun broadcastUpdate(group: Group, except: String?) {
+        val gid = Hex.decode(group.idHex)
+        for (member in group.members) {
+            if (member.idHex == except) continue
+            sendEncrypted(member, Envelope.encodeUpdate(gid, group.members.filter { it !== member }.map { it.pub }))
+        }
     }
 
     fun removeGroup(chatId: String) {
@@ -569,6 +614,34 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 notifyConversation(group.chatId, group.name, group = true)
                 true
             }
+            is Envelope.Update -> {
+                val gid = Hex.encode(body.groupId)
+                val group = _groups.value.firstOrNull { it.idHex == gid } ?: return false
+                if (group.adminId != senderHex) return true // only the admin changes a group
+                val members = ArrayList<GroupMember>()
+                members.add(GroupMember(senderHex, pub))
+                for (key in body.memberKeys) {
+                    val id = Hex.encode(Crypto.idOf(key))
+                    if (id == identity.idHex || members.any { it.idHex == id }) continue
+                    try {
+                        Crypto.rawToPublic(key)
+                    } catch (_: Exception) {
+                        return true
+                    }
+                    members.add(GroupMember(id, key))
+                }
+                _groups.update { list -> list.map { if (it.idHex == gid) Group(gid, it.name, members, it.adminId) else it } }
+                scheduleSave(saveGroups)
+                true
+            }
+            is Envelope.Removed -> {
+                val gid = Hex.encode(body.groupId)
+                val group = _groups.value.firstOrNull { it.idHex == gid } ?: return true
+                if (group.adminId != senderHex) return true
+                removeGroup(group.chatId)
+                notifyRemovedFromGroup(group.name, nameOf(senderHex))
+                true
+            }
             is Envelope.Invite -> {
                 if (contact == null) return false // only people you accepted can add you to a group
                 val gid = Hex.encode(body.groupId)
@@ -588,7 +661,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 }
                 if (members.size < 2) return true
                 val name = body.name.filter { !it.isISOControl() }.trim().take(16).ifEmpty { "Group" }
-                _groups.update { it + Group(gid, name, members) }
+                _groups.update { it + Group(gid, name, members, adminId = senderHex) }
                 scheduleSave(saveGroups)
                 notifyAddedToGroup(gid, name, contact.name)
                 true
@@ -763,6 +836,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             .setContentIntent(openAppIntent())
             .build()
         notifySafely(key.hashCode(), n)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun notifyRemovedFromGroup(name: String, by: String) {
+        if (appInForeground) return
+        val n = NotificationCompat.Builder(app, OffgridApp.CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_stat_mesh)
+            .setContentTitle("Removed from $name")
+            .setContentText("$by removed you from the group")
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
+            .build()
+        notifySafely(("removed-" + name).hashCode(), n)
     }
 
     @SuppressLint("MissingPermission")

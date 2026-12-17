@@ -27,9 +27,10 @@ class GroupMember(val idHex: String, val pub: ByteArray)
 
 /**
  * A group is only known to its members' phones: a group message is sent as one encrypted DM to every member.
- * [members] never contains this phone. Its chat is stored under [chatId].
+ * [members] never contains this phone. The admin (whoever created the group) alone can add and remove people;
+ * [adminId] is that person's node id, and it is a member here unless it is this phone. Its chat is stored under [chatId].
  */
-class Group(val idHex: String, val name: String, val members: List<GroupMember>) {
+class Group(val idHex: String, val name: String, val members: List<GroupMember>, val adminId: String = "") {
     val chatId: String get() = GROUP_PREFIX + idHex
 
     companion object {

@@ -7,6 +7,8 @@ package com.offgrid.chat.mesh
  *
  *   text        UTF-8 bytes
  *   group text  0x01 | group id (8) | UTF-8 bytes
+ *   update      0x03 | group id (8) | key count (0-5) | key count x public key (65)   (admin to members: the full member list without the receiver and without the admin)
+ *   removed     0x04 | group id (8)   (admin to a member who was taken out)
  *   invite      0x02 | group id (8) | key count (1) | name length (1) | name | key count x public key (65)
  *
  * The keys in an invite are the other members of the group (never the receiver), so the receiver can encrypt to them.
@@ -14,6 +16,8 @@ package com.offgrid.chat.mesh
 object Envelope {
     const val GROUP_TEXT: Byte = 1
     const val INVITE: Byte = 2
+    const val UPDATE: Byte = 3
+    const val REMOVED: Byte = 4
     const val GROUP_ID_SIZE = 8
     const val KEY_SIZE = 65
     const val MAX_NAME_BYTES = 16
@@ -22,6 +26,8 @@ object Envelope {
     sealed interface Body
     class Text(val text: String) : Body
     class GroupText(val groupId: ByteArray, val text: String) : Body
+    class Update(val groupId: ByteArray, val memberKeys: List<ByteArray>) : Body
+    class Removed(val groupId: ByteArray) : Body
     class Invite(val groupId: ByteArray, val name: String, val memberKeys: List<ByteArray>) : Body
 
     fun encodeText(text: String): ByteArray = text.toByteArray(Charsets.UTF_8)
@@ -40,6 +46,18 @@ object Envelope {
         return out
     }
 
+    fun encodeUpdate(groupId: ByteArray, memberKeys: List<ByteArray>): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE && memberKeys.size <= MAX_KEYS && memberKeys.all { it.size == KEY_SIZE })
+        var out = byteArrayOf(UPDATE) + groupId + byteArrayOf(memberKeys.size.toByte())
+        memberKeys.forEach { out += it }
+        return out
+    }
+
+    fun encodeRemoved(groupId: ByteArray): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE)
+        return byteArrayOf(REMOVED) + groupId
+    }
+
     fun decode(plain: ByteArray): Body? {
         if (plain.isEmpty()) return null
         return when (plain[0]) {
@@ -47,6 +65,19 @@ object Envelope {
                 if (plain.size < 1 + GROUP_ID_SIZE + 1) return null
                 GroupText(plain.copyOfRange(1, 1 + GROUP_ID_SIZE), String(plain, 1 + GROUP_ID_SIZE, plain.size - 1 - GROUP_ID_SIZE, Charsets.UTF_8))
             }
+            UPDATE -> {
+                if (plain.size < 2 + GROUP_ID_SIZE) return null
+                val count = plain[1 + GROUP_ID_SIZE].toInt() and 0xff
+                if (count > MAX_KEYS || plain.size != 2 + GROUP_ID_SIZE + count * KEY_SIZE) return null
+                Update(
+                    plain.copyOfRange(1, 1 + GROUP_ID_SIZE),
+                    (0 until count).map {
+                        val from = 2 + GROUP_ID_SIZE + it * KEY_SIZE
+                        plain.copyOfRange(from, from + KEY_SIZE)
+                    },
+                )
+            }
+            REMOVED -> if (plain.size != 1 + GROUP_ID_SIZE) null else Removed(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             INVITE -> {
                 if (plain.size < 1 + GROUP_ID_SIZE + 2) return null
                 val count = plain[1 + GROUP_ID_SIZE].toInt() and 0xff

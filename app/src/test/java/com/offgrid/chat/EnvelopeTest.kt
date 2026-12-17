@@ -40,6 +40,20 @@ class EnvelopeTest {
     }
 
     @Test
+    fun updateAndRemovedRoundTrip() {
+        val keys = listOf(key(1), key(2))
+        val u = Envelope.decode(Envelope.encodeUpdate(gid, keys)) as Envelope.Update
+        assertArrayEquals(gid, u.groupId)
+        assertEquals(2, u.memberKeys.size)
+        assertArrayEquals(keys[1], u.memberKeys[1])
+        assertEquals(0, (Envelope.decode(Envelope.encodeUpdate(gid, emptyList())) as Envelope.Update).memberKeys.size)
+        assertArrayEquals(gid, (Envelope.decode(Envelope.encodeRemoved(gid)) as Envelope.Removed).groupId)
+        assertNull(Envelope.decode(Envelope.encodeRemoved(gid) + byteArrayOf(0)))
+        val bad = Envelope.encodeUpdate(gid, keys)
+        assertNull(Envelope.decode(bad.copyOf(bad.size - 1)))
+    }
+
+    @Test
     fun damagedInviteIsRejected() {
         val encoded = Envelope.encodeInvite(gid, "x", listOf(key(1), key(2)))
         assertNull(Envelope.decode(encoded.copyOf(encoded.size - 1)))

@@ -62,7 +62,7 @@ class Storage(private val dir: File) {
     fun encodeGroups(list: List<Group>): String = JSONArray().also { arr ->
         list.forEach { g ->
             arr.put(
-                JSONObject().put("id", g.idHex).put("name", g.name).put(
+                JSONObject().put("id", g.idHex).put("name", g.name).put("a", g.adminId).put(
                     "m",
                     JSONArray().also { m ->
                         g.members.forEach {
@@ -82,6 +82,7 @@ class Storage(private val dir: File) {
                 val m = members.getJSONObject(it)
                 GroupMember(m.getString("id"), Base64.getDecoder().decode(m.getString("pub")))
             },
+            adminId = o.optString("a", ""),
         )
     }
 

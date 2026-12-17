@@ -63,5 +63,6 @@ Types: `1` DM, `2` SOS, `3` ACK, `4` HELLO, `5` INTRO.
 ## Groups, backup, unread
 
 - A group exists only on its members' phones. A group message is one normal encrypted DM per member, so relaying, store-and-forward and ACKs are unchanged. The first byte of the decrypted payload says what it is: `0x01` group text (`gid(8) | text`), `0x02` invite (`gid(8) | keys(1) | nameLen(1) | name | keys x pub(65)`), anything else is plain text. Max 6 people. An invite is only accepted from a contact; a group message is only accepted from a member.
+- Admin: the creator of a group is its admin. Only the admin can add or remove people: `0x03` update (full member list, sent to members) and `0x04` removed (sent to the person taken out). Phones ignore both unless they come from the group admin.
 - Backup: `offgrid-backup:1:` + base64url(salt16 | nonce12 | AES-256-GCM). Key = PBKDF2-HMAC-SHA256(passphrase, 150k). Holds key pair, name, contacts, groups. No chats.
 - Unread: each conversation stores the time it was last open; newer incoming messages are unread.
