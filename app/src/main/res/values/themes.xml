@@ -6,4 +6,11 @@
         <item name="android:navigationBarColor">@color/window_bg</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <!-- Shown while the app starts: the OFFGRID logo on black. -->
+    <style name="Theme.Offgrid.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/ic_launcher_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.Offgrid</item>
+    </style>
 </resources>

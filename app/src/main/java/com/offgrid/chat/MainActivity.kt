@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.offgrid.chat.ui.App
 import com.offgrid.chat.ui.OffgridTheme
 
@@ -14,6 +15,7 @@ class MainActivity : ComponentActivity() {
     private val repo get() = (application as OffgridApp).repo
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         setContent {
             OffgridTheme {

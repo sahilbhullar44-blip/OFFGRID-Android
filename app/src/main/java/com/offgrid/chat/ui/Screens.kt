@@ -38,12 +38,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -385,6 +389,7 @@ private fun ChatsScreen(
     }
     val peers by repo.peerCount.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<Contact?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         Header("Chats") {
@@ -437,14 +442,31 @@ private fun ChatsScreen(
                 }
             }
             items(contacts, key = { it.idHex }) { contact ->
-                ContactRow(
-                    contact,
-                    messages[contact.idHex]?.lastOrNull(),
-                    codeHint = if (contact.name in duplicateNames) contact.idHex.take(8) else null,
-                ) { onOpen(contact.idHex) }
+                SwipeToDeleteRow(onDelete = { deleteTarget = contact }) {
+                    ContactRow(
+                        contact,
+                        messages[contact.idHex]?.lastOrNull(),
+                        codeHint = if (contact.name in duplicateNames) contact.idHex.take(8) else null,
+                    ) { onOpen(contact.idHex) }
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
             }
         }
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete ${target.name}?") },
+            text = { Text("The contact and the conversation are deleted from this phone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    repo.removeContact(target.idHex)
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+        )
     }
 
     if (showAdd) {
@@ -460,6 +482,38 @@ private fun ChatsScreen(
                 if (error == null) showAdd = false
             },
         )
+    }
+}
+
+/** Swipe right to delete: the row slides away and a red area grows under it, stronger the further you swipe. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeToDeleteRow(onDelete: () -> Unit, content: @Composable () -> Unit) {
+    val state = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd) onDelete()
+            false // always spring back; the dialog decides
+        },
+    )
+    SwipeToDismissBox(
+        state = state,
+        enableDismissFromEndToStart = false,
+        backgroundContent = {
+            val swiping = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+            val progress = if (swiping) state.progress.coerceIn(0f, 1f) else 0f
+            Box(
+                Modifier.fillMaxSize().background(
+                    if (swiping) MaterialTheme.colorScheme.error.copy(alpha = 0.2f + 0.8f * progress) else Color.Transparent,
+                ),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (swiping) {
+                    Text("Delete", color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 24.dp))
+                }
+            }
+        },
+    ) {
+        Box(Modifier.background(MaterialTheme.colorScheme.background)) { content() }
     }
 }
 
@@ -874,6 +928,35 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
             )
+        }
+
+        Spacer(Modifier.height(40.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Spacer(Modifier.height(16.dp))
+        Text("Feedback and support", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(
+            "OFFGRID is a first version made by Sahilpreet, so some things will break. " +
+                "Tell me what failed or what you want next. It helps a lot.",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        TextButton(onClick = {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
+            } catch (e: Exception) {
+                Toast.makeText(context, "Could not open the link. It needs internet.", Toast.LENGTH_LONG).show()
+            }
+        }) { Text("Message on Instagram") }
+        val version = remember {
+            try {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+            } catch (e: Exception) {
+                ""
+            }
+        }
+        if (version.isNotEmpty()) {
+            Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
