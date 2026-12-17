@@ -182,8 +182,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             val kept = list.filter { it.idHex != oldId && it.idHex != newId }
             kept + Contact(newId, name, pub)
         }
+        // Messages that never reached the old key are encrypted for a key nobody holds any more: send them again.
+        val resend = _messages.value[oldId].orEmpty().filter { it.outgoing && !it.delivered }.map { it.text }
         _messages.update { map ->
-            val moved = map[oldId].orEmpty().map { it.copy(contactId = newId) }
+            val moved = map[oldId].orEmpty().filterNot { it.outgoing && !it.delivered }.map { it.copy(contactId = newId) }
             val merged = (map[newId].orEmpty() + moved).sortedBy { it.ts }.takeLast(MAX_MESSAGES_PER_CONTACT)
             (map - oldId) + (newId to merged)
         }
@@ -194,6 +196,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
         scheduleSave(saveContacts)
         scheduleSave(saveMessages)
+        resend.forEach { sendMessage(newId, it) }
     }
 
     fun acceptRequest(idHex: String) {

@@ -700,6 +700,12 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
 
     LaunchedEffect(contact == null) { if (contact == null) onBack() }
 
+    // Someone nearby with this contact's name but a different code: probably the same person after a reinstall.
+    val nearby by repo.nearby.collectAsState()
+    val reinstalled = nearby.firstOrNull { peer ->
+        peer.name == contact?.name && peer.idHex != contactId && contacts.none { it.idHex == peer.idHex }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
@@ -722,6 +728,19 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        if (reinstalled != null) {
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${reinstalled.name} is nearby with a new code (${reinstalled.code}). Reinstalled the app?",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 13.sp,
+                )
+                TextButton(onClick = { repo.replaceContact(contactId, reinstalled.idHex) }) { Text("Same person") }
+            }
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             reverseLayout = true,
