@@ -101,6 +101,7 @@ private sealed interface Screen {
     class Chat(val id: String) : Screen
     class Request(val id: String) : Screen
     class GroupChat(val id: String) : Screen
+    object Guide : Screen
 }
 
 private fun unreadCount(list: List<Msg>?, readAt: Long): Int =
@@ -278,7 +279,8 @@ private fun Shell(repo: Repository) {
                     onRequest = { screen = Screen.Request(it) },
                     onOpenGroup = { screen = Screen.GroupChat(it) },
                 )
-                is Screen.Me -> MeScreen(repo, onScan = scan)
+                is Screen.Me -> MeScreen(repo, onScan = scan, onGuide = { screen = Screen.Guide })
+                is Screen.Guide -> GuideScreen(onBack = { screen = Screen.Me })
                 is Screen.Nearby -> NearbyScreen(
                     repo,
                     onBack = { screen = Screen.Chats },
@@ -1350,10 +1352,123 @@ private fun Bubble(msg: Msg, senderName: String? = null) {
     }
 }
 
+// ------------------------------------------------------------------ guide
+
+private class GuideTopic(val title: String, val steps: List<String>)
+
+private val guideTopics = listOf(
+    GuideTopic(
+        "What OFFGRID is",
+        listOf(
+            "OFFGRID sends short messages between phones over Bluetooth. No internet, SIM or Wi-Fi is needed.",
+            "Every phone that runs the app also passes messages on for others, so a message can hop across several phones to reach someone out of your direct range.",
+            "Messages are end-to-end encrypted. Only you and the person you write to can read them.",
+        ),
+    ),
+    GuideTopic(
+        "Keep it running",
+        listOf(
+            "Allow Nearby devices, Location and Notifications when asked.",
+            "Keep Bluetooth on. A banner appears if it is off.",
+            "Leave the OFFGRID notification alone. It keeps the app alive in the background so it can relay messages. Do not force stop the app.",
+            "If your phone stops it in the background, open Settings, Battery, OFFGRID and allow background activity.",
+        ),
+    ),
+    GuideTopic(
+        "Find and add people",
+        listOf(
+            "Chats, then the \"nearby\" count: lists phones in range that run OFFGRID. Tap a name to message them. They get a message request.",
+            "Message requests: when someone not in your contacts writes to you, open the request and tap Accept or Block.",
+            "QR code: in Me, show your code. A friend taps + and Scan QR. Or use Copy my code as text and paste it in + on their phone.",
+            "Both phones need each other as contacts before they can chat after the first message request.",
+        ),
+    ),
+    GuideTopic(
+        "Chatting",
+        listOf(
+            "Open a contact and type. Messages are up to 160 bytes (about 160 English letters).",
+            "Sent means it left your phone. Delivered means the other phone received it.",
+            "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
+            "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
+            "Swipe a contact right to delete it. In a chat, Remove does the same.",
+        ),
+    ),
+    GuideTopic(
+        "Groups",
+        listOf(
+            "Chats, then Group. Name it and pick 2 to 5 contacts (up to 6 people with you). Each person must have you as a contact.",
+            "Whoever creates the group is its admin. The admin opens Members to add or remove people.",
+            "Others see Members too but cannot change it. Anyone can Leave. When the admin deletes the group, it ends for everyone.",
+            "Delivered in a group means at least one member received it.",
+        ),
+    ),
+    GuideTopic(
+        "SOS",
+        listOf(
+            "Me, then Send SOS. Everyone running OFFGRID within reach, including through relays, gets an alert.",
+            "It includes your location if the phone has one. Allow Location for this.",
+            "An alert shows who sent it and how long ago. Tap the coordinates to open your map app. Dismiss removes it.",
+            "Use it for real emergencies only.",
+        ),
+    ),
+    GuideTopic(
+        "Reinstalling or changing phone",
+        listOf(
+            "Reinstalling creates a new identity, so your contacts see a new code.",
+            "Before you reinstall: Me, the three dots, Back up identity. Choose a passphrase and save the code somewhere safe (a note or a message to yourself).",
+            "After you reinstall: on the first screen tap Restore from backup, paste the code and enter the passphrase. Open the app again.",
+            "A backup holds your key, name, contacts and groups, not your chats. Anyone with the code and passphrase can pretend to be you.",
+            "If a contact reinstalled without a backup, tap Same person when OFFGRID offers it to move the old chat to the new code.",
+        ),
+    ),
+    GuideTopic(
+        "Good to know",
+        listOf(
+            "Bluetooth reaches about 10 to 30 metres between phones. More phones around means a longer reach.",
+            "Names are chosen by each person. If it matters, compare the short code under the name.",
+            "Blocked people are ignored silently.",
+            "Only the Instagram support link needs the internet.",
+        ),
+    ),
+)
+
+@Composable
+private fun GuideScreen(onBack: () -> Unit) {
+    var open by remember { mutableStateOf<String?>(guideTopics.first().title) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
+            Text("How to use", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            guideTopics.forEach { topic ->
+                val expanded = open == topic.title
+                Row(
+                    Modifier.fillMaxWidth().clickable { open = if (expanded) null else topic.title }
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(topic.title, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(if (expanded) "−" else "+", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (expanded) {
+                    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        topic.steps.forEach {
+                            Text("•  $it", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ me
 
 @Composable
-private fun MeScreen(repo: Repository, onScan: () -> Unit) {
+private fun MeScreen(repo: Repository, onScan: () -> Unit, onGuide: () -> Unit) {
     val name by repo.name.collectAsState()
     val sosAt by repo.sosSentAt.collectAsState()
     val clipboard = LocalClipboardManager.current
@@ -1426,6 +1541,10 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
     Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp)) {
         TextButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 26.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(text = { Text("How to use") }, onClick = {
+                menuOpen = false
+                onGuide()
+            })
             DropdownMenuItem(text = { Text("Back up identity") }, onClick = {
                 menuOpen = false
                 showBackup = true
