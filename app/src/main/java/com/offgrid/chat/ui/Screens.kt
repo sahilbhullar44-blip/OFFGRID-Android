@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,12 +60,20 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
+import com.offgrid.chat.R
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -102,6 +111,7 @@ private sealed interface Screen {
     class Request(val id: String) : Screen
     class GroupChat(val id: String) : Screen
     object Guide : Screen
+    object Notifications : Screen
 }
 
 private fun unreadCount(list: List<Msg>?, readAt: Long): Int =
@@ -112,10 +122,144 @@ private fun unreadCount(list: List<Msg>?, readAt: Long): Int =
 @Composable
 fun App(repo: Repository) {
     val name by repo.name.collectAsState()
-    if (name.isBlank()) {
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(1100)
+        showSplash = false
+    }
+    if (showSplash) {
+        SplashScreen()
+    } else if (name.isBlank()) {
         NameScreen(repo, onDone = { repo.setName(it) })
     } else {
         PermissionGate { Shell(repo) }
+    }
+}
+
+@Composable
+private fun NotificationsScreen(
+    repo: Repository,
+    onBack: () -> Unit,
+    onOpenChat: (String) -> Unit,
+    onOpenGroup: (String) -> Unit,
+    onOpenRequest: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val all by repo.messages.collectAsState()
+    val readTimes by repo.readAt.collectAsState()
+    val contacts by repo.contacts.collectAsState()
+    val groups by repo.groups.collectAsState()
+    val requests by repo.requests.collectAsState()
+    val alerts by repo.alerts.collectAsState()
+    val notificationsOn = remember { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+
+    class Item(val id: String, val title: String, val count: Int, val last: Msg, val kind: Int)
+    val items = all.mapNotNull { (id, list) ->
+        val unread = list.filter { !it.outgoing && it.ts > (readTimes[id] ?: 0L) }
+        val last = unread.lastOrNull() ?: return@mapNotNull null
+        when {
+            groups.any { it.chatId == id } -> Item(id, groups.first { it.chatId == id }.name, unread.size, last, 2)
+            contacts.any { it.idHex == id } -> Item(id, contacts.first { it.idHex == id }.name, unread.size, last, 0)
+            requests.any { it.idHex == id } -> Item(id, requests.first { it.idHex == id }.name, unread.size, last, 1)
+            else -> null
+        }
+    }.sortedByDescending { it.last.ts }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
+            Text("Notifications", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (notificationsOn) "Notifications are on" else "Notifications are off", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (notificationsOn) "You get an alert for new messages when the app is closed." else "Turn them on to see new messages and keep OFFGRID running.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }) { Text("Settings") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            }
+            if (alerts.isNotEmpty()) {
+                item {
+                    Text(
+                        "${alerts.size} SOS alert" + (if (alerts.size > 1) "s" else "") + " on the Chats screen",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                }
+            }
+            if (items.isEmpty()) {
+                item {
+                    Text(
+                        "You are all caught up.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(20.dp),
+                    )
+                }
+            }
+            items(items, key = { it.id }) { item ->
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        when (item.kind) {
+                            2 -> onOpenGroup(item.id)
+                            1 -> onOpenRequest(item.id)
+                            else -> onOpenChat(item.id)
+                        }
+                    }.padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            (if (item.kind == 1) "Request: " else "") + item.title,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            (if (item.kind == 2) repo.nameOf(item.last.senderId) + ": " else "") + item.last.text,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(formatTime(item.last.ts), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        UnreadBadge(item.count)
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+            }
+        }
+    }
+}
+
+/** The OFFGRID logo for a moment at start, so the app always opens with its logo. */
+@Composable
+private fun SplashScreen() {
+    Box(Modifier.fillMaxSize().background(Color(0xFF0A0A0A)), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(painterResource(R.drawable.ic_launcher_foreground), contentDescription = null, modifier = Modifier.size(160.dp))
+            Text("OFFGRID", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Medium, letterSpacing = 6.sp)
+        }
     }
 }
 
@@ -278,8 +422,16 @@ private fun Shell(repo: Repository) {
                     onNearby = { screen = Screen.Nearby },
                     onRequest = { screen = Screen.Request(it) },
                     onOpenGroup = { screen = Screen.GroupChat(it) },
+                    onBell = { screen = Screen.Notifications },
                 )
                 is Screen.Me -> MeScreen(repo, onScan = scan, onGuide = { screen = Screen.Guide })
+                is Screen.Notifications -> NotificationsScreen(
+                    repo,
+                    onBack = { screen = Screen.Chats },
+                    onOpenChat = { screen = Screen.Chat(it) },
+                    onOpenGroup = { screen = Screen.GroupChat(it) },
+                    onOpenRequest = { screen = Screen.Request(it) },
+                )
                 is Screen.Guide -> GuideScreen(onBack = { screen = Screen.Me })
                 is Screen.Nearby -> NearbyScreen(
                     repo,
@@ -410,6 +562,7 @@ private fun ChatsScreen(
     onNearby: () -> Unit,
     onRequest: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
+    onBell: () -> Unit,
 ) {
     val context = LocalContext.current
     val groups by repo.groups.collectAsState()
@@ -451,6 +604,14 @@ private fun ChatsScreen(
                 Text("Group", fontSize = 14.sp)
             }
             TextButton(onClick = { showAdd = true }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+", fontSize = 24.sp) }
+            val bellMessages by repo.messages.collectAsState()
+            val bellUnread = bellMessages.entries.sumOf { (id, list) -> unreadCount(list, readTimes[id] ?: 0L) }
+            Box(Modifier.clickable(onClick = onBell).padding(8.dp)) {
+                BellIcon(MaterialTheme.colorScheme.onSurface)
+                if (bellUnread > 0) {
+                    Box(Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp)) { UnreadBadge(bellUnread, 16.dp) }
+                }
+            }
         }
         LazyColumn(Modifier.fillMaxSize()) {
             if (alerts.isNotEmpty()) {
@@ -726,6 +887,46 @@ private fun RequestScreen(repo: Repository, id: String, onBack: () -> Unit, onAc
     }
 }
 
+/** A round badge with the unread count. Always a full circle. */
+@Composable
+private fun UnreadBadge(count: Int, size: androidx.compose.ui.unit.Dp = 22.dp) {
+    Box(
+        Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (count > 99) "99+" else count.toString(),
+            fontSize = if (count > 99) 9.sp else if (count > 9) 11.sp else 12.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onPrimary,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun BellIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(24.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.08f, cap = StrokeCap.Round)
+        val body = Path().apply {
+            moveTo(w * 0.22f, h * 0.72f)
+            lineTo(w * 0.22f, h * 0.46f)
+            cubicTo(w * 0.22f, h * 0.22f, w * 0.78f, h * 0.22f, w * 0.78f, h * 0.46f)
+            lineTo(w * 0.78f, h * 0.72f)
+            lineTo(w * 0.88f, h * 0.80f)
+            lineTo(w * 0.12f, h * 0.80f)
+            close()
+        }
+        drawPath(body, tint, style = stroke)
+        drawCircle(tint, radius = w * 0.07f, center = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.9f))
+        drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.12f), androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.2f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+    }
+}
+
 @Composable
 private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, unread: Int = 0, onClick: () -> Unit) {
     Row(
@@ -746,25 +947,14 @@ private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, u
                 fontWeight = if (unread > 0) FontWeight.Medium else FontWeight.Normal,
             )
         }
-        Column(horizontalAlignment = Alignment.End) {
-            if (last != null) {
-                Spacer(Modifier.size(12.dp))
-                Text(formatTime(last.ts), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (unread > 0) {
-                Box(
-                    Modifier.padding(top = 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        if (unread > 99) "99+" else unread.toString(),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                }
-            }
+        Spacer(Modifier.size(12.dp))
+        Column(Modifier.height(44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                if (last != null) formatTime(last.ts) else "",
+                fontSize = 12.sp,
+                color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (unread > 0) UnreadBadge(unread) else Spacer(Modifier.size(22.dp))
         }
     }
 }

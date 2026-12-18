@@ -65,6 +65,8 @@ class BleTransport(
         var tagHex: String? = null
         var mtu = 23
         var up = false
+        /** Last time any data arrived on this link. A phone that vanished without a clean disconnect goes quiet. */
+        var lastRx = 0L
         var discovering = false
         var busy = false
         var failures = 0
@@ -125,6 +127,8 @@ class BleTransport(
         val adapter = manager.adapter ?: return
         if (!adapter.isEnabled) return
         running = true
+        handler.removeCallbacks(watchdog)
+        handler.postDelayed(watchdog, WATCHDOG_MS)
         try {
             openServer()
             startScan(adapter)
@@ -137,6 +141,7 @@ class BleTransport(
     private fun stopInternal() {
         if (!running) return
         running = false
+        handler.removeCallbacks(watchdog)
         try {
             manager.adapter?.bluetoothLeScanner?.stopScan(scanCallback)
         } catch (e: Exception) {
@@ -461,8 +466,28 @@ class BleTransport(
 
     // ---------------------------------------------------------------- links
 
+    /**
+     * Android can keep reporting a link as connected for a long time after the other phone is gone (app removed,
+     * phone switched off, out of range). Every phone sends us a HELLO about every 30 seconds, so a link that has been
+     * silent for much longer is dead: close it so the "nearby" list stays true.
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val now = System.currentTimeMillis()
+            for (link in links.values.toList()) {
+                if (link.up && now - link.lastRx > DEAD_LINK_MS) {
+                    Log.i(TAG, "link ${link.address} silent, closing")
+                    closeLink(link)
+                }
+            }
+            handler.postDelayed(this, WATCHDOG_MS)
+        }
+    }
+
     private fun markUp(link: Link) {
         if (link.up) return
+        link.lastRx = System.currentTimeMillis()
         link.up = true
         updatePeers()
         listener.onPeerUp(link.address)
@@ -592,6 +617,7 @@ class BleTransport(
 
     private fun receiveChunk(link: Link, chunk: ByteArray) {
         if (chunk.isEmpty()) return
+        link.lastRx = System.currentTimeMillis()
         val flags = chunk[0].toInt()
         if ((flags and FLAG_FIRST) != 0) link.reassembly.reset()
         link.reassembly.write(chunk, 1, chunk.size - 1)
@@ -616,6 +642,8 @@ class BleTransport(
         const val MANUFACTURER_ID = 0xFFFF
         const val TAG_SIZE = 4
         const val MAX_LINKS = 6
+        const val WATCHDOG_MS = 20_000L
+        const val DEAD_LINK_MS = 100_000L
         const val REQUEST_MTU = 247
         const val MAX_FRAME = 1024
         const val MAX_QUEUE = 600
