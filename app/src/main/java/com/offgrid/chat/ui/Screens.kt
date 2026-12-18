@@ -367,6 +367,9 @@ private fun Shell(repo: Repository) {
     }
 
     BackHandler(enabled = screen !is Screen.Chats) { screen = Screen.Chats }
+    LaunchedEffect(Unit) {
+        repo.notice.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    }
 
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
@@ -1935,6 +1938,7 @@ private val guideTopics = listOf(
             "Whoever creates the group is its admin. The admin opens Members to add or remove people.",
             "Others see Members too but cannot change it. Anyone can Leave. When the admin deletes the group, it ends for everyone.",
             "Delivered in a group means at least one member received it.",
+            "If someone has blocked you, you cannot add them to a group: you get a message saying they cannot be added, and they are taken off the list.",
         ),
     ),
     GuideTopic(

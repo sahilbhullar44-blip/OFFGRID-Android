@@ -30,6 +30,7 @@ object Envelope {
     const val REACT: Byte = 11
     const val SEEN: Byte = 12
     const val TYPING: Byte = 13
+    const val DECLINED: Byte = 14
     const val MAX_SEEN_REFS = 30
     const val MESSAGE_ID_SIZE = 8
     const val MAX_EMOJI_BYTES = 16
@@ -63,6 +64,9 @@ object Envelope {
     class Update(val groupId: ByteArray, val memberKeys: List<ByteArray>) : Body
     class Removed(val groupId: ByteArray) : Body
     class Left(val groupId: ByteArray) : Body
+
+    /** Sent back to whoever tried to add us to a group when we blocked them. */
+    class Declined(val groupId: ByteArray) : Body
     class Invite(val groupId: ByteArray, val name: String, val memberKeys: List<ByteArray>) : Body
 
     fun encodeText(text: String): ByteArray = text.toByteArray(Charsets.UTF_8)
@@ -115,6 +119,11 @@ object Envelope {
     fun encodeLeft(groupId: ByteArray): ByteArray {
         require(groupId.size == GROUP_ID_SIZE)
         return byteArrayOf(LEFT) + groupId
+    }
+
+    fun encodeDeclined(groupId: ByteArray): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE)
+        return byteArrayOf(DECLINED) + groupId
     }
 
     fun encodeRemoved(groupId: ByteArray): ByteArray {
@@ -184,6 +193,7 @@ object Envelope {
                 )
             }
             LEFT -> if (plain.size != 1 + GROUP_ID_SIZE) null else Left(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
+            DECLINED -> if (plain.size != 1 + GROUP_ID_SIZE) null else Declined(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             REMOVED -> if (plain.size != 1 + GROUP_ID_SIZE) null else Removed(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             INVITE -> {
                 if (plain.size < 1 + GROUP_ID_SIZE + 2) return null

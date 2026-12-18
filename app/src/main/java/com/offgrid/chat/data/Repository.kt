@@ -369,6 +369,24 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Engine thread. Tells every member (except [except]) who is in the group now. */
+    /** Admin only: a member left or could not be added. Drops them from the group and tells the others. */
+    private fun memberGone(gid: String, memberId: String) {
+        val group = _groups.value.firstOrNull { it.idHex == gid } ?: return
+        if (!isAdmin(group) || group.members.none { it.idHex == memberId }) return
+        val updated = Group(gid, group.name, group.members.filter { it.idHex != memberId }, group.adminId)
+        if (updated.members.isEmpty()) {
+            removeGroup(group.chatId) // everyone else left
+        } else {
+            _groups.update { list -> list.map { if (it.idHex == gid) updated else it } }
+            scheduleSave(saveGroups)
+            broadcastUpdate(updated, except = null)
+        }
+    }
+
+    private val _notice = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
+    /** Short messages for the user that should pop up once, such as "cannot be added". */
+    val notice: kotlinx.coroutines.flow.SharedFlow<String> = _notice
+
     private fun broadcastUpdate(group: Group, except: String?) {
         val gid = Hex.decode(group.idHex)
         for (member in group.members) {
@@ -809,7 +827,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     override fun onDirectMessage(packet: Packet): Boolean {
         val senderHex = Hex.encode(packet.sender)
-        if (_blocked.value.contains(senderHex)) return true // dropped silently, acknowledged so the sender stops retrying
+        if (_blocked.value.contains(senderHex)) {
+            // Dropped silently and acknowledged so the sender stops retrying. The one exception: if they try to add
+            // us to a group, tell them it cannot be done (like WhatsApp), so they are not left wondering.
+            val blockedPub = _contacts.value.firstOrNull { it.idHex == senderHex }?.pub
+            if (blockedPub != null) {
+                val plainBlocked = Crypto.open(identity.sharedKey(blockedPub), packet.payload, packet.aad())
+                val invite = plainBlocked?.let { Envelope.decode(it) } as? Envelope.Invite
+                if (invite != null) {
+                    sendEncrypted(GroupMember(senderHex, blockedPub), Envelope.encodeDeclined(invite.groupId))
+                }
+            }
+            return true
+        }
         val contact = _contacts.value.firstOrNull { it.idHex == senderHex }
         val intro = introCache[senderHex]
         val memberPub = _groups.value.firstNotNullOfOrNull { g -> g.members.firstOrNull { it.idHex == senderHex } }?.pub
@@ -899,16 +929,15 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 true
             }
             is Envelope.Left -> {
+                memberGone(Hex.encode(body.groupId), senderHex)
+                true
+            }
+            is Envelope.Declined -> {
                 val gid = Hex.encode(body.groupId)
-                val group = _groups.value.firstOrNull { it.idHex == gid } ?: return true
-                if (!isAdmin(group) || group.members.none { it.idHex == senderHex }) return true
-                val updated = Group(gid, group.name, group.members.filter { it.idHex != senderHex }, group.adminId)
-                if (updated.members.isEmpty()) {
-                    removeGroup(group.chatId) // everyone else left
-                } else {
-                    _groups.update { list -> list.map { if (it.idHex == gid) updated else it } }
-                    scheduleSave(saveGroups)
-                    broadcastUpdate(updated, except = null)
+                val group = _groups.value.firstOrNull { it.idHex == gid }
+                if (group != null && isAdmin(group) && group.members.any { it.idHex == senderHex }) {
+                    memberGone(gid, senderHex)
+                    _notice.tryEmit("${nameOf(senderHex)} cannot be added to ${group.name}.")
                 }
                 true
             }
