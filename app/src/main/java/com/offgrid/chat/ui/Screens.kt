@@ -35,6 +35,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1028,6 +1032,12 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     val contact = contacts.firstOrNull { it.idHex == contactId }
     val messages = all[contactId].orEmpty()
     var text by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(messages.size, imeBottom) {
+        // Newest message is index 0 (reverse layout): keep it in view when one arrives or the keyboard opens.
+        if (listState.firstVisibleItemIndex <= 2 || messages.lastOrNull()?.outgoing == true) listState.scrollToItem(0)
+    }
     var selected by remember { mutableStateOf<Msg?>(null) }
     var editing by remember { mutableStateOf<Msg?>(null) }
     var forwarding by remember { mutableStateOf<Msg?>(null) }
@@ -1082,6 +1092,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
+            state = listState,
             reverseLayout = true,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1174,6 +1185,12 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     val group = groups.firstOrNull { it.chatId == chatId }
     val messages = all[chatId].orEmpty()
     var text by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(messages.size, imeBottom) {
+        // Newest message is index 0 (reverse layout): keep it in view when one arrives or the keyboard opens.
+        if (listState.firstVisibleItemIndex <= 2 || messages.lastOrNull()?.outgoing == true) listState.scrollToItem(0)
+    }
     var selected by remember { mutableStateOf<Msg?>(null) }
     var editing by remember { mutableStateOf<Msg?>(null) }
     var forwarding by remember { mutableStateOf<Msg?>(null) }
@@ -1222,6 +1239,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
+            state = listState,
             reverseLayout = true,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
