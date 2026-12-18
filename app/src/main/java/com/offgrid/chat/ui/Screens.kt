@@ -12,6 +12,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -939,7 +941,7 @@ private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, u
                 Text("Code $codeHint", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(
-                last?.let { (if (it.outgoing) "You: " else "") + it.text } ?: "No messages yet",
+                last?.let { (if (it.outgoing) "You: " else "") + (if (it.deleted) "This message was deleted" else it.text) } ?: "No messages yet",
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1041,6 +1043,10 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     val contact = contacts.firstOrNull { it.idHex == contactId }
     val messages = all[contactId].orEmpty()
     var text by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<Msg?>(null) }
+    var editing by remember { mutableStateOf<Msg?>(null) }
+    var forwarding by remember { mutableStateOf<Msg?>(null) }
+    val toastContext = LocalContext.current
     var confirmRemove by remember { mutableStateOf(false) }
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
@@ -1095,7 +1101,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages.asReversed(), key = { it.id }) { Bubble(it) }
+            items(messages.asReversed(), key = { it.id }) { Bubble(it, onLongPress = { m -> selected = m }) }
         }
         if (bytes > 120) {
             Text(
@@ -1104,6 +1110,15 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.End).padding(end = 20.dp),
             )
+        }
+        if (editing != null) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Editing message", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    editing = null
+                    text = ""
+                }) { Text("Cancel") }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
@@ -1117,13 +1132,32 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             )
             TextButton(
                 onClick = {
-                    repo.sendMessage(contactId, text)
+                    val target = editing
+                    if (target != null) {
+                        repo.editMessage(contactId, target.id, text)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }
+                        editing = null
+                    } else {
+                        repo.sendMessage(contactId, text)
+                    }
                     text = ""
                 },
                 enabled = text.isNotBlank(),
             ) { Text("Send") }
         }
     }
+
+    selected?.let { m ->
+        MessageActionsDialog(
+            repo, contactId, m,
+            onDismiss = { selected = null },
+            onEdit = {
+                editing = it
+                text = it.text
+            },
+            onForward = { forwarding = it },
+        )
+    }
+    forwarding?.let { m -> ForwardDialog(repo, m, onDismiss = { forwarding = null }) }
 
     if (confirmRemove) {
         AlertDialog(
@@ -1149,6 +1183,10 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     val group = groups.firstOrNull { it.chatId == chatId }
     val messages = all[chatId].orEmpty()
     var text by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<Msg?>(null) }
+    var editing by remember { mutableStateOf<Msg?>(null) }
+    var forwarding by remember { mutableStateOf<Msg?>(null) }
+    val toastContext = LocalContext.current
     var confirmRemove by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
     val bytes = text.toByteArray(Charsets.UTF_8).size
@@ -1197,7 +1235,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages.asReversed(), key = { it.id }) { Bubble(it, senderName = repo.nameOf(it.senderId)) }
+            items(messages.asReversed(), key = { it.id }) { Bubble(it, senderName = repo.nameOf(it.senderId), onLongPress = { m -> selected = m }) }
         }
         if (bytes > 120) {
             Text(
@@ -1206,6 +1244,15 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.End).padding(end = 20.dp),
             )
+        }
+        if (editing != null) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Editing message", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    editing = null
+                    text = ""
+                }) { Text("Cancel") }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
@@ -1219,7 +1266,13 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
             )
             TextButton(
                 onClick = {
-                    repo.sendGroupMessage(chatId, text)
+                    val target = editing
+                    if (target != null) {
+                        repo.editMessage(chatId, target.id, text)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }
+                        editing = null
+                    } else {
+                        repo.sendGroupMessage(chatId, text)
+                    }
                     text = ""
                 },
                 enabled = text.isNotBlank(),
@@ -1228,6 +1281,19 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     }
 
     if (showMembers && group != null) MembersDialog(repo, group, onDismiss = { showMembers = false })
+
+    selected?.let { m ->
+        MessageActionsDialog(
+            repo, chatId, m,
+            onDismiss = { selected = null },
+            onEdit = {
+                editing = it
+                text = it.text
+            },
+            onForward = { forwarding = it },
+        )
+    }
+    forwarding?.let { m -> ForwardDialog(repo, m, onDismiss = { forwarding = null }) }
 
     if (confirmRemove) {
         AlertDialog(
@@ -1538,8 +1604,11 @@ private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
     )
 }
 
+private val reactionChoices = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+private val seenBlue = Color(0xFF34B7F1)
+
 @Composable
-private fun Bubble(msg: Msg, senderName: String? = null) {
+private fun Bubble(msg: Msg, senderName: String? = null, onLongPress: ((Msg) -> Unit)? = null) {
     val outgoing = msg.outgoing
     Column(
         Modifier.fillMaxWidth(),
@@ -1557,21 +1626,174 @@ private fun Bubble(msg: Msg, senderName: String? = null) {
             Modifier
                 .widthIn(max = 280.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                .background(
+                    if (msg.deleted) MaterialTheme.colorScheme.surfaceVariant
+                    else if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                )
+                .pointerInput(msg.id) { detectTapGestures(onLongPress = { onLongPress?.invoke(msg) }) }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
+            if (msg.deleted) {
+                Text(
+                    "This message was deleted",
+                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    msg.text,
+                    color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        if (msg.reactions.isNotEmpty()) {
+            Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, n) ->
+                    Box(
+                        Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    ) { Text(if (n > 1) "$emoji $n" else emoji, fontSize = 13.sp) }
+                }
+            }
+        }
+        Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (outgoing && !msg.deleted) {
+                Text(
+                    if (msg.delivered || msg.seen) "✓✓" else "✓",
+                    fontSize = 11.sp,
+                    color = if (msg.seen) seenBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(" · ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Text(
-                msg.text,
-                color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                (if (msg.edited && !msg.deleted) "edited · " else "") + formatTime(msg.ts),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Text(
-            if (outgoing) (if (msg.delivered) "Delivered" else "Sent") + " · " + formatTime(msg.ts) else formatTime(msg.ts),
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        )
     }
+}
+
+/** What you can do with a message: react, forward, edit, delete. */
+@Composable
+private fun MessageActionsDialog(
+    repo: Repository,
+    chatId: String,
+    msg: Msg,
+    onDismiss: () -> Unit,
+    onEdit: (Msg) -> Unit,
+    onForward: (Msg) -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val mine = msg.outgoing
+    val changeable = repo.canChange(msg)
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Delete message?") },
+            text = { Text("Choose who it is removed for.") },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    if (changeable) {
+                        TextButton(onClick = {
+                            repo.deleteForEveryone(chatId, msg.id)?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+                            onDismiss()
+                        }) { Text("Delete for everyone", color = MaterialTheme.colorScheme.error) }
+                    }
+                    TextButton(onClick = {
+                        repo.deleteForMe(chatId, msg.id)
+                        onDismiss()
+                    }) { Text("Delete for me") }
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                }
+            },
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {},
+        text = {
+            Column {
+                if (!msg.deleted) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        reactionChoices.forEach { e ->
+                            Box(
+                                Modifier.clip(CircleShape)
+                                    .background(if (msg.reactions[repo.myId] == e) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                                    .clickable {
+                                        repo.react(chatId, msg.id, e)
+                                        onDismiss()
+                                    }.padding(6.dp),
+                            ) { Text(e, fontSize = 24.sp) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(msg.text))
+                        onDismiss()
+                    }) { Text("Copy") }
+                    TextButton(onClick = {
+                        onDismiss()
+                        onForward(msg)
+                    }) { Text("Forward") }
+                    if (mine && changeable) {
+                        TextButton(onClick = {
+                            onDismiss()
+                            onEdit(msg)
+                        }) { Text("Edit") }
+                    }
+                }
+                TextButton(onClick = { confirmDelete = true }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+    )
+}
+
+/** Pick a contact or group to send a copy of the message to. */
+@Composable
+private fun ForwardDialog(repo: Repository, msg: Msg, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val contacts by repo.contacts.collectAsState()
+    val groups by repo.groups.collectAsState()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Forward to") },
+        text = {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                if (contacts.isEmpty() && groups.isEmpty()) Text("No chats yet.")
+                groups.forEach { g ->
+                    Text(
+                        g.name + "  ·  group",
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            repo.forwardMessage(g.chatId, msg.text)
+                            Toast.makeText(context, "Forwarded", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }.padding(vertical = 12.dp),
+                    )
+                }
+                contacts.forEach { c ->
+                    Text(
+                        c.name,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            repo.forwardMessage(c.idHex, msg.text)
+                            Toast.makeText(context, "Forwarded", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }.padding(vertical = 12.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 // ------------------------------------------------------------------ guide

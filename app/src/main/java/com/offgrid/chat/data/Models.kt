@@ -20,7 +20,18 @@ data class Msg(
     val delivered: Boolean,
     /** In a group chat: who wrote an incoming message (node id hex). Null in one-to-one chats. */
     val senderId: String? = null,
-)
+    /** In a group chat: the id the author gave the message, so edits, deletes and reactions can point at it. */
+    val gmid: String? = null,
+    val edited: Boolean = false,
+    val deleted: Boolean = false,
+    /** Who reacted with what: node id to emoji. */
+    val reactions: Map<String, String> = emptyMap(),
+    /** Outgoing: the other person has read it. Incoming: we have told the sender that we read it. */
+    val seen: Boolean = false,
+) {
+    /** What other phones call this message in edits, deletes and reactions. */
+    val ref: String get() = gmid ?: id
+}
 
 /** One other person in a group. Their key is all that is needed to encrypt to them. */
 class GroupMember(val idHex: String, val pub: ByteArray)

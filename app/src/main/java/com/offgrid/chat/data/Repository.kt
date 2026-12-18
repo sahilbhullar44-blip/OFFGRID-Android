@@ -211,6 +211,117 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         return null
     }
 
+    // ------------------------------------------------------------ edit, delete, react, forward
+
+    /** Engine thread. An edit, delete or reaction from [senderHex] for one of the messages in a chat. */
+    private fun handleControl(body: Envelope.Control, senderHex: String, contact: Contact?): Boolean {
+        val oneToOne = body.groupId.all { it == 0.toByte() }
+        val chatId: String
+        if (oneToOne) {
+            if (contact == null && _requests.value.none { it.idHex == senderHex }) return false
+            chatId = senderHex
+        } else {
+            val gid = Hex.encode(body.groupId)
+            val group = _groups.value.firstOrNull { it.idHex == gid } ?: return false
+            if (group.members.none { it.idHex == senderHex }) return true
+            chatId = group.chatId
+        }
+        val ref = Hex.encode(body.ref)
+        val msg = _messages.value[chatId].orEmpty().firstOrNull { it.ref == ref } ?: return false // original may still be on its way
+        if (body is Envelope.React) {
+            updateMessage(chatId, ref) { m ->
+                m.copy(reactions = if (body.emoji.isEmpty()) m.reactions - senderHex else m.reactions + (senderHex to body.emoji))
+            }
+            return true
+        }
+        // Only the author can change or remove a message.
+        val author = !msg.outgoing && (oneToOne || msg.senderId == senderHex)
+        if (!author) return true
+        if (body is Envelope.Edit) {
+            if (!msg.deleted) updateMessage(chatId, ref) { it.copy(text = body.text, edited = true) }
+        } else {
+            updateMessage(chatId, ref) { it.copy(deleted = true, text = "", reactions = emptyMap()) }
+        }
+        return true
+    }
+
+    private fun updateMessage(chatId: String, ref: String, change: (Msg) -> Msg) {
+        _messages.update { map ->
+            val list = map[chatId] ?: return@update map
+            val i = list.indexOfFirst { it.ref == ref }
+            if (i < 0) map else map + (chatId to list.toMutableList().also { it[i] = change(list[i]) })
+        }
+        scheduleSave(saveMessages)
+    }
+
+    private fun findMessage(chatId: String, msgId: String): Msg? = _messages.value[chatId]?.firstOrNull { it.id == msgId }
+
+    /** Sends a control message to the other person, or to every member of a group. */
+    private fun sendControl(chatId: String, build: (groupId: ByteArray) -> ByteArray) {
+        val group = _groups.value.firstOrNull { it.chatId == chatId }
+        val contact = _contacts.value.firstOrNull { it.idHex == chatId }
+        handler.post {
+            if (group != null) {
+                val plain = build(Hex.decode(group.idHex))
+                group.members.forEach { sendEncrypted(it, plain) }
+            } else if (contact != null) {
+                sendEncrypted(GroupMember(contact.idHex, contact.pub), build(ByteArray(Envelope.GROUP_ID_SIZE)))
+            }
+        }
+    }
+
+    fun canChange(msg: Msg): Boolean =
+        msg.outgoing && !msg.deleted && System.currentTimeMillis() - msg.ts < CHANGE_WINDOW_MS
+
+    /** Puts (or, with the same emoji again, takes away) your reaction on a message. */
+    fun react(chatId: String, msgId: String, emoji: String) {
+        val msg = findMessage(chatId, msgId) ?: return
+        if (msg.deleted) return
+        val mine = identity.idHex
+        val send = if (msg.reactions[mine] == emoji) "" else emoji
+        updateMessage(chatId, msg.ref) { m -> m.copy(reactions = if (send.isEmpty()) m.reactions - mine else m.reactions + (mine to send)) }
+        sendControl(chatId) { gid -> Envelope.encodeReact(gid, Hex.decode(msg.ref), send) }
+    }
+
+    /** Your own message, within a day of sending. Returns an error message or null. */
+    fun editMessage(chatId: String, msgId: String, rawText: String): String? {
+        val text = rawText.trim()
+        val msg = findMessage(chatId, msgId) ?: return "Message not found."
+        if (!canChange(msg)) return "Only your own messages from the last 24 hours can be edited."
+        if (text.isEmpty()) return "A message cannot be empty."
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return "Message is too long."
+        if (text == msg.text) return null
+        updateMessage(chatId, msg.ref) { it.copy(text = text, edited = true) }
+        sendControl(chatId) { gid -> Envelope.encodeEdit(gid, Hex.decode(msg.ref), text) }
+        return null
+    }
+
+    /** Removes your own message from the other phones too. Returns an error message or null. */
+    fun deleteForEveryone(chatId: String, msgId: String): String? {
+        val msg = findMessage(chatId, msgId) ?: return "Message not found."
+        if (!canChange(msg)) return "Only your own messages from the last 24 hours can be deleted for everyone."
+        updateMessage(chatId, msg.ref) { it.copy(deleted = true, text = "", reactions = emptyMap()) }
+        sendControl(chatId) { gid -> Envelope.encodeDelete(gid, Hex.decode(msg.ref)) }
+        return null
+    }
+
+    /** Removes the message from this phone only. */
+    fun deleteForMe(chatId: String, msgId: String) {
+        _messages.update { map ->
+            val list = map[chatId] ?: return@update map
+            map + (chatId to list.filter { it.id != msgId })
+        }
+        scheduleSave(saveMessages)
+    }
+
+    /** Sends the text of a message to another chat (a contact, or a group by its chat id). */
+    fun forwardMessage(toChatId: String, text: String) {
+        if (toChatId.startsWith(Group.GROUP_PREFIX)) sendGroupMessage(toChatId, text) else sendMessage(toChatId, text)
+    }
+
+    /** This phone's node id (hex), the key of your own reactions. */
+    val myId: String get() = identity.idHex
+
     fun isAdmin(group: Group): Boolean = group.adminId == identity.idHex
 
     /** Admin only. Adds one of your contacts to the group. Returns an error message, or null. */
@@ -286,12 +397,13 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return
         val group = _groups.value.firstOrNull { it.chatId == chatId } ?: return
         handler.post {
-            val plain = Envelope.encodeGroupText(Hex.decode(group.idHex), text)
+            val gmid = Crypto.randomBytes(Envelope.MESSAGE_ID_SIZE)
+            val plain = Envelope.encodeGroupText(Hex.decode(group.idHex), gmid, text)
             val now = System.currentTimeMillis()
             val packets = group.members.map { buildDm(it, plain, now) }
             val msgId = packets.first().idHex
             packets.forEach { ackMap[it.idHex] = msgId }
-            addMessage(Msg(msgId, chatId, text, outgoing = true, ts = now, delivered = false))
+            addMessage(Msg(msgId, chatId, text, outgoing = true, ts = now, delivered = false, gmid = Hex.encode(gmid)))
             packets.forEach { router.sendOwn(it) }
         }
     }
@@ -322,9 +434,44 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     /** Call while a conversation is open on screen. Clears its unread count and its notification. */
     fun markRead(chatId: String) {
         if (!appInForeground) return
+        tellSenderWeRead(chatId)
         _readAt.update { it + (chatId to System.currentTimeMillis()) }
         scheduleSave(saveRead)
         cancelNotification(chatId)
+    }
+
+    /** Sends "seen" for messages that arrived since the chat was last open, to whoever wrote them. */
+    private fun tellSenderWeRead(chatId: String) {
+        val unseen = _messages.value[chatId].orEmpty().filter { !it.outgoing && !it.seen && !it.deleted }
+        if (unseen.isEmpty()) return
+        // Receipts only for recent messages: old ones (from before this feature, or long ago) are marked silently.
+        val recent = System.currentTimeMillis() - CHANGE_WINDOW_MS
+        val fresh = unseen.filter { it.ts > recent }
+        val refs = unseen.map { it.ref }.toSet()
+        _messages.update { map ->
+            val list = map[chatId] ?: return@update map
+            map + (chatId to list.map { if (it.ref in refs && !it.outgoing) it.copy(seen = true) else it })
+        }
+        scheduleSave(saveMessages)
+        val group = _groups.value.firstOrNull { it.chatId == chatId }
+        val contact = _contacts.value.firstOrNull { it.idHex == chatId }
+        if (fresh.isEmpty()) return
+        handler.post {
+            if (group != null) {
+                val gid = Hex.decode(group.idHex)
+                fresh.groupBy { it.senderId }.forEach { (author, msgs) ->
+                    val member = group.members.firstOrNull { it.idHex == author } ?: return@forEach
+                    msgs.chunked(Envelope.MAX_SEEN_REFS).forEach { part ->
+                        sendEncrypted(member, Envelope.encodeSeen(gid, part.map { Hex.decode(it.ref) }))
+                    }
+                }
+            } else if (contact != null) {
+                val to = GroupMember(contact.idHex, contact.pub)
+                fresh.chunked(Envelope.MAX_SEEN_REFS).forEach { part ->
+                    sendEncrypted(to, Envelope.encodeSeen(ByteArray(Envelope.GROUP_ID_SIZE), part.map { Hex.decode(it.ref) }))
+                }
+            }
+        }
     }
 
     private fun cancelNotification(chatId: String) {
@@ -636,7 +783,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 val group = _groups.value.firstOrNull { it.idHex == gid }
                     ?: return false // the invite may still be on its way
                 if (group.members.none { it.idHex == senderHex }) return true // not a member: ignore
-                addMessage(Msg(packet.idHex, group.chatId, body.text, outgoing = false, ts = now, delivered = true, senderId = senderHex))
+                addMessage(Msg(packet.idHex, group.chatId, body.text, outgoing = false, ts = now, delivered = true, senderId = senderHex, gmid = Hex.encode(body.messageId)))
                 notifyConversation(group.chatId, group.name, group = true)
                 true
             }
@@ -658,6 +805,25 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 }
                 _groups.update { list -> list.map { if (it.idHex == gid) Group(gid, it.name, members, it.adminId) else it } }
                 scheduleSave(saveGroups)
+                true
+            }
+            is Envelope.Control -> handleControl(body, senderHex, contact)
+            is Envelope.Seen -> {
+                val oneToOne = body.groupId.all { it == 0.toByte() }
+                val chatId = if (oneToOne) {
+                    senderHex
+                } else {
+                    val gid = Hex.encode(body.groupId)
+                    _groups.value.firstOrNull { it.idHex == gid && it.members.any { m -> m.idHex == senderHex } }?.chatId
+                }
+                if (chatId != null) {
+                    val refs = body.refs.map { Hex.encode(it) }.toSet()
+                    _messages.update { map ->
+                        val list = map[chatId] ?: return@update map
+                        map + (chatId to list.map { if (it.outgoing && !it.seen && it.ref in refs) it.copy(seen = true) else it })
+                    }
+                    scheduleSave(saveMessages)
+                }
                 true
             }
             is Envelope.Left -> {
@@ -939,6 +1105,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val TTL_SOS = 10
         const val MAX_ALERTS = 30
         const val MAX_GROUPS = 30
+        const val CHANGE_WINDOW_MS = 24L * 60 * 60 * 1000
         const val MAX_MESSAGES_PER_CONTACT = 500
     }
 }

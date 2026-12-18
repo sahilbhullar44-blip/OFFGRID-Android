@@ -117,6 +117,11 @@ class Storage(private val dir: File) {
             o.getString("id"), o.getString("c"), o.getString("t"),
             o.getBoolean("o"), o.getLong("ts"), o.getBoolean("d"),
             senderId = if (o.has("s")) o.getString("s") else null,
+            gmid = if (o.has("g")) o.getString("g") else null,
+            edited = o.optBoolean("e", false),
+            deleted = o.optBoolean("x", false),
+            seen = o.optBoolean("sn", false),
+            reactions = o.optJSONObject("r")?.let { r -> r.keys().asSequence().associateWith { k -> r.getString(k) } } ?: emptyMap(),
         )
     }
 
@@ -128,7 +133,14 @@ class Storage(private val dir: File) {
                     JSONObject()
                         .put("id", it.id).put("c", it.contactId).put("t", it.text)
                         .put("o", it.outgoing).put("ts", it.ts).put("d", it.delivered)
-                        .also { o -> if (it.senderId != null) o.put("s", it.senderId) },
+                        .also { o ->
+                            if (it.senderId != null) o.put("s", it.senderId)
+                            if (it.gmid != null) o.put("g", it.gmid)
+                            if (it.edited) o.put("e", true)
+                            if (it.deleted) o.put("x", true)
+                            if (it.seen) o.put("sn", true)
+                            if (it.reactions.isNotEmpty()) o.put("r", JSONObject(it.reactions))
+                        },
                 )
             }
         }.toString(),

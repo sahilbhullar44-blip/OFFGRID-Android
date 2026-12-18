@@ -6,7 +6,12 @@ package com.offgrid.chat.mesh
  * store-and-forward and ACKs all work unchanged.
  *
  *   text        UTF-8 bytes
- *   group text  0x01 | group id (8) | UTF-8 bytes
+ *   group text  0x01 | group id (8) | message id (8) | UTF-8 bytes
+ *   edit        0x09 | group id (8, zeros in a one-to-one chat) | message ref (8) | new UTF-8 text
+ *   delete      0x0A | group id (8) | message ref (8)
+ *   react       0x0B | group id (8) | message ref (8) | emoji UTF-8 (empty removes the reaction)
+ *   seen        0x0C | group id (8) | count (1) | count x message ref (8)   (reader to author: I have read these)
+ *   A message ref is the 8 byte id the author gave the message (in groups the message id above).
  *   update      0x03 | group id (8) | key count (0-5) | key count x public key (65)   (admin to members: the full member list without the receiver and without the admin)
  *   removed     0x04 | group id (8)   (admin to a member who was taken out)
  *   left        0x05 | group id (8)   (member to admin: I left; admin to nobody else)
@@ -20,6 +25,13 @@ object Envelope {
     const val UPDATE: Byte = 3
     const val REMOVED: Byte = 4
     const val LEFT: Byte = 5
+    const val EDIT: Byte = 9
+    const val DELETE: Byte = 10
+    const val REACT: Byte = 11
+    const val SEEN: Byte = 12
+    const val MAX_SEEN_REFS = 30
+    const val MESSAGE_ID_SIZE = 8
+    const val MAX_EMOJI_BYTES = 16
     const val GROUP_ID_SIZE = 8
     const val KEY_SIZE = 65
     const val MAX_NAME_BYTES = 16
@@ -27,7 +39,18 @@ object Envelope {
 
     sealed interface Body
     class Text(val text: String) : Body
-    class GroupText(val groupId: ByteArray, val text: String) : Body
+    class GroupText(val groupId: ByteArray, val messageId: ByteArray, val text: String) : Body
+
+    /** Changes to an earlier message. [groupId] is all zeros for a one-to-one chat. */
+    sealed interface Control : Body {
+        val groupId: ByteArray
+        val ref: ByteArray
+    }
+
+    class Seen(val groupId: ByteArray, val refs: List<ByteArray>) : Body
+    class Edit(override val groupId: ByteArray, override val ref: ByteArray, val text: String) : Control
+    class Delete(override val groupId: ByteArray, override val ref: ByteArray) : Control
+    class React(override val groupId: ByteArray, override val ref: ByteArray, val emoji: String) : Control
     class Update(val groupId: ByteArray, val memberKeys: List<ByteArray>) : Body
     class Removed(val groupId: ByteArray) : Body
     class Left(val groupId: ByteArray) : Body
@@ -35,9 +58,33 @@ object Envelope {
 
     fun encodeText(text: String): ByteArray = text.toByteArray(Charsets.UTF_8)
 
-    fun encodeGroupText(groupId: ByteArray, text: String): ByteArray {
-        require(groupId.size == GROUP_ID_SIZE)
-        return byteArrayOf(GROUP_TEXT) + groupId + text.toByteArray(Charsets.UTF_8)
+    fun encodeGroupText(groupId: ByteArray, messageId: ByteArray, text: String): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE && messageId.size == MESSAGE_ID_SIZE)
+        return byteArrayOf(GROUP_TEXT) + groupId + messageId + text.toByteArray(Charsets.UTF_8)
+    }
+
+    fun encodeEdit(groupId: ByteArray, ref: ByteArray, text: String): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE && ref.size == MESSAGE_ID_SIZE)
+        return byteArrayOf(EDIT) + groupId + ref + text.toByteArray(Charsets.UTF_8)
+    }
+
+    fun encodeSeen(groupId: ByteArray, refs: List<ByteArray>): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE && refs.size in 1..MAX_SEEN_REFS && refs.all { it.size == MESSAGE_ID_SIZE })
+        var out = byteArrayOf(SEEN) + groupId + byteArrayOf(refs.size.toByte())
+        refs.forEach { out += it }
+        return out
+    }
+
+    fun encodeDelete(groupId: ByteArray, ref: ByteArray): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE && ref.size == MESSAGE_ID_SIZE)
+        return byteArrayOf(DELETE) + groupId + ref
+    }
+
+    fun encodeReact(groupId: ByteArray, ref: ByteArray, emoji: String): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE && ref.size == MESSAGE_ID_SIZE)
+        val e = emoji.toByteArray(Charsets.UTF_8)
+        require(e.size <= MAX_EMOJI_BYTES)
+        return byteArrayOf(REACT) + groupId + ref + e
     }
 
     fun encodeInvite(groupId: ByteArray, name: String, memberKeys: List<ByteArray>): ByteArray {
@@ -70,8 +117,46 @@ object Envelope {
         if (plain.isEmpty()) return null
         return when (plain[0]) {
             GROUP_TEXT -> {
-                if (plain.size < 1 + GROUP_ID_SIZE + 1) return null
-                GroupText(plain.copyOfRange(1, 1 + GROUP_ID_SIZE), String(plain, 1 + GROUP_ID_SIZE, plain.size - 1 - GROUP_ID_SIZE, Charsets.UTF_8))
+                val head = 1 + GROUP_ID_SIZE + MESSAGE_ID_SIZE
+                if (plain.size < head + 1) return null
+                GroupText(
+                    plain.copyOfRange(1, 1 + GROUP_ID_SIZE),
+                    plain.copyOfRange(1 + GROUP_ID_SIZE, head),
+                    String(plain, head, plain.size - head, Charsets.UTF_8),
+                )
+            }
+            EDIT -> {
+                val head = 1 + GROUP_ID_SIZE + MESSAGE_ID_SIZE
+                if (plain.size < head + 1) return null
+                Edit(
+                    plain.copyOfRange(1, 1 + GROUP_ID_SIZE),
+                    plain.copyOfRange(1 + GROUP_ID_SIZE, head),
+                    String(plain, head, plain.size - head, Charsets.UTF_8),
+                )
+            }
+            SEEN -> {
+                val head = 2 + GROUP_ID_SIZE
+                if (plain.size < head) return null
+                val count = plain[1 + GROUP_ID_SIZE].toInt() and 0xff
+                if (count !in 1..MAX_SEEN_REFS || plain.size != head + count * MESSAGE_ID_SIZE) return null
+                Seen(
+                    plain.copyOfRange(1, 1 + GROUP_ID_SIZE),
+                    (0 until count).map { plain.copyOfRange(head + it * MESSAGE_ID_SIZE, head + (it + 1) * MESSAGE_ID_SIZE) },
+                )
+            }
+            DELETE -> {
+                val head = 1 + GROUP_ID_SIZE + MESSAGE_ID_SIZE
+                if (plain.size != head) return null
+                Delete(plain.copyOfRange(1, 1 + GROUP_ID_SIZE), plain.copyOfRange(1 + GROUP_ID_SIZE, head))
+            }
+            REACT -> {
+                val head = 1 + GROUP_ID_SIZE + MESSAGE_ID_SIZE
+                if (plain.size < head || plain.size - head > MAX_EMOJI_BYTES) return null
+                React(
+                    plain.copyOfRange(1, 1 + GROUP_ID_SIZE),
+                    plain.copyOfRange(1 + GROUP_ID_SIZE, head),
+                    String(plain, head, plain.size - head, Charsets.UTF_8),
+                )
             }
             UPDATE -> {
                 if (plain.size < 2 + GROUP_ID_SIZE) return null

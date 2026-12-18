@@ -21,8 +21,10 @@ class EnvelopeTest {
 
     @Test
     fun groupTextRoundTrip() {
-        val body = Envelope.decode(Envelope.encodeGroupText(gid, "ਪੰਜਾਬ hello")) as Envelope.GroupText
+        val mid = ByteArray(8) { (it + 20).toByte() }
+        val body = Envelope.decode(Envelope.encodeGroupText(gid, mid, "ਪੰਜਾਬ hello")) as Envelope.GroupText
         assertArrayEquals(gid, body.groupId)
+        assertArrayEquals(mid, body.messageId)
         assertEquals("ਪੰਜਾਬ hello", body.text)
     }
 
@@ -37,6 +39,34 @@ class EnvelopeTest {
         assertTrue(body.name.toByteArray().size <= Envelope.MAX_NAME_BYTES)
         assertEquals(keys.size, body.memberKeys.size)
         keys.indices.forEach { assertArrayEquals(keys[it], body.memberKeys[it]) }
+    }
+
+    @Test
+    fun editDeleteReactRoundTrip() {
+        val ref = ByteArray(8) { (it + 40).toByte() }
+        val zero = ByteArray(8)
+        val e = Envelope.decode(Envelope.encodeEdit(zero, ref, "fixed text")) as Envelope.Edit
+        assertArrayEquals(zero, e.groupId)
+        assertArrayEquals(ref, e.ref)
+        assertEquals("fixed text", e.text)
+        val d = Envelope.decode(Envelope.encodeDelete(gid, ref)) as Envelope.Delete
+        assertArrayEquals(gid, d.groupId)
+        assertArrayEquals(ref, d.ref)
+        val r = Envelope.decode(Envelope.encodeReact(gid, ref, "❤️")) as Envelope.React
+        assertEquals("❤️", r.emoji)
+        assertEquals("", (Envelope.decode(Envelope.encodeReact(gid, ref, "")) as Envelope.React).emoji)
+        assertNull(Envelope.decode(Envelope.encodeDelete(gid, ref) + byteArrayOf(1)))
+        assertNull(Envelope.decode(Envelope.encodeEdit(gid, ref, "x").copyOf(17)))
+        assertNull(Envelope.decode(Envelope.encodeReact(gid, ref, "x").copyOf(10)))
+    }
+
+    @Test
+    fun seenRoundTrip() {
+        val refs = (1..3).map { n -> ByteArray(8) { (it + n).toByte() } }
+        val s = Envelope.decode(Envelope.encodeSeen(gid, refs)) as Envelope.Seen
+        assertEquals(3, s.refs.size)
+        assertArrayEquals(refs[2], s.refs[2])
+        assertNull(Envelope.decode(Envelope.encodeSeen(gid, refs).copyOf(20)))
     }
 
     @Test
