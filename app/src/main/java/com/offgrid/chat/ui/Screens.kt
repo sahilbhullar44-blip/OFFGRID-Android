@@ -124,14 +124,7 @@ private fun unreadCount(list: List<Msg>?, readAt: Long): Int =
 @Composable
 fun App(repo: Repository) {
     val name by repo.name.collectAsState()
-    var showSplash by rememberSaveable { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        delay(1100)
-        showSplash = false
-    }
-    if (showSplash) {
-        SplashScreen()
-    } else if (name.isBlank()) {
+    if (name.isBlank()) {
         NameScreen(repo, onDone = { repo.setName(it) })
     } else {
         PermissionGate { Shell(repo) }
@@ -606,14 +599,6 @@ private fun ChatsScreen(
                 Text("Group", fontSize = 14.sp)
             }
             TextButton(onClick = { showAdd = true }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+", fontSize = 24.sp) }
-            val bellMessages by repo.messages.collectAsState()
-            val bellUnread = bellMessages.entries.sumOf { (id, list) -> unreadCount(list, readTimes[id] ?: 0L) }
-            Box(Modifier.clickable(onClick = onBell).padding(8.dp)) {
-                BellIcon(MaterialTheme.colorScheme.onSurface)
-                if (bellUnread > 0) {
-                    Box(Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp)) { UnreadBadge(bellUnread, 16.dp) }
-                }
-            }
         }
         LazyColumn(Modifier.fillMaxSize()) {
             if (alerts.isNotEmpty()) {
