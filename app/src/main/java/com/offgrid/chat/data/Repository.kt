@@ -513,7 +513,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             }
         } catch (_: Exception) {
         }
-        if (size > MAX_FILE_BYTES) return "Files up to 15 MB only."
+        if (size > MAX_FILE_BYTES) return TOO_BIG
         val plain = try {
             app.contentResolver.openInputStream(uri)?.use { input ->
                 val out = java.io.ByteArrayOutputStream()
@@ -522,7 +522,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                     val n = input.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
-                    if (out.size() > MAX_FILE_BYTES) return "Files up to 15 MB only."
+                    if (out.size() > MAX_FILE_BYTES) return TOO_BIG
                 }
                 out.toByteArray()
             }
@@ -1391,6 +1391,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val MAX_GROUPS = 30
         const val CHANGE_WINDOW_MS = 24L * 60 * 60 * 1000
         const val MAX_FILE_BYTES = 15 * 1024 * 1024
+        /** Returned by sendFile when the file is too big for OFFGRID; the app then offers the phone's own Nearby Share. */
+        const val TOO_BIG = "too_big"
         const val OFFER_WAIT_MS = 90_000L
         const val TYPING_SEND_MS = 3_000L
         const val TYPING_SHOW_MS = 5_000L

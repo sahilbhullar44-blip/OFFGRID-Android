@@ -1055,7 +1055,11 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
         if (uri != null) {
             fileScope.launch {
                 val error = withContext(Dispatchers.IO) { repo.sendFile(contactId, uri) }
-                if (error != null) Toast.makeText(toastContext, error, Toast.LENGTH_LONG).show()
+                if (error == Repository.TOO_BIG) {
+                    shareWithPhone(toastContext, uri)
+                } else if (error != null) {
+                    Toast.makeText(toastContext, error, Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -1717,6 +1721,20 @@ private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String
     }
 }
 
+/** Bigger than OFFGRID's own limit: hand the file to the phone's built-in Nearby Share / Quick Share. */
+private fun shareWithPhone(context: android.content.Context, uri: android.net.Uri) {
+    Toast.makeText(context, "Over 15 MB. Choose Quick Share or Nearby Share, then pick the other phone.", Toast.LENGTH_LONG).show()
+    val send = Intent(Intent.ACTION_SEND)
+        .setType(context.contentResolver.getType(uri) ?: "*/*")
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(Intent.createChooser(send, "Send with Nearby Share"))
+    } catch (_: Exception) {
+        Toast.makeText(context, "Could not open the share menu.", Toast.LENGTH_SHORT).show()
+    }
+}
+
 private fun formatSize(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
     bytes >= 1024 -> (bytes / 1024).toString() + " KB"
@@ -2040,7 +2058,7 @@ private val guideTopics = listOf(
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
             "Mute a chat from the ⋮ menu at the top of it: messages still arrive and count as unread, but no notification pops up. Works for contacts and groups.",
             "While someone is typing you see typing… under their name (in a group, who is typing). It only shows for people in range.",
-            "Send a file: tap the paperclip in a chat, pick the file (up to 15 MB). The other person taps Accept and keeps their phone close to yours. It moves directly between the two phones, encrypted, with no internet. Files only work in one-to-one chats for now.",
+            "Send a file: tap the paperclip in a chat, pick the file. Up to 15 MB goes inside the chat: the other person taps Accept and keeps their phone close to yours. It moves directly between the two phones, encrypted, with no internet. Files only work in one-to-one chats for now. Bigger files open your phone's own Quick Share / Nearby Share, which has no size limit but is outside the chat.",
             "Two grey ticks mean delivered. Blue ticks mean the other person has opened the chat and seen it.",
             "Press and hold a message: react with an emoji, copy, forward, edit, or delete.",
             "Edit and Delete for everyone work on your own messages for 24 hours. The other person needs the new version of the app and must be in range or reachable by relay. Delete for me only removes it on your phone.",
