@@ -1043,6 +1043,8 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     var forwarding by remember { mutableStateOf<Msg?>(null) }
     val toastContext = LocalContext.current
     var confirmRemove by remember { mutableStateOf(false) }
+    val blockedMap by repo.blocked.collectAsState()
+    val isBlocked = blockedMap.containsKey(contactId)
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
     LaunchedEffect(contact == null) { if (contact == null) onBack() }
@@ -1072,8 +1074,8 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = { confirmRemove = true }) {
-                Text("Block / Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { if (isBlocked) repo.unblock(contactId) else confirmRemove = true }) {
+                Text(if (isBlocked) "Unblock" else "Block", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -1116,6 +1118,16 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 }) { Text("Cancel") }
             }
         }
+        if (isBlocked) {
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "You blocked this person.",
+                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = { repo.unblock(contactId) }) { Text("Unblock") }
+            }
+        } else {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
                 value = text,
@@ -1140,6 +1152,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 enabled = text.isNotBlank(),
             ) { Text("Send") }
         }
+        }
     }
 
     selected?.let { m ->
@@ -1158,21 +1171,15 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text(contact?.name.orEmpty()) },
-            text = { Text("Remove deletes the conversation from this phone. Block also stops this person from messaging you. You can unblock from Me, menu, Blocked people.") },
+            title = { Text("Block ${contact?.name.orEmpty()}?") },
+            text = { Text("They cannot message you. The chat stays here, and when you unblock they continue from where you left off.") },
             confirmButton = {
-                Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = {
-                        confirmRemove = false
-                        repo.blockContact(contactId)
-                    }) { Text("Block", color = MaterialTheme.colorScheme.error) }
-                    TextButton(onClick = {
-                        confirmRemove = false
-                        repo.removeContact(contactId)
-                    }) { Text("Remove") }
-                    TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
-                }
+                TextButton(onClick = {
+                    confirmRemove = false
+                    repo.blockContact(contactId)
+                }) { Text("Block", color = MaterialTheme.colorScheme.error) }
             },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
         )
     }
 }
