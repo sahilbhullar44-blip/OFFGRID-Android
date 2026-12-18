@@ -418,16 +418,60 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
     }
 
-    private fun buildDm(to: GroupMember, plain: ByteArray, now: Long): Packet {
+    private fun buildDm(to: GroupMember, plain: ByteArray, now: Long, ttl: Int = TTL_DM): Packet {
         val id = Crypto.randomBytes(Packet.ID_SIZE)
         val recipient = Hex.decode(to.idHex)
         val sealed = Crypto.seal(identity.sharedKey(to.pub), plain, Packet.aad(id, identity.id, recipient))
-        return Packet(PacketType.DM, TTL_DM, id, identity.id, recipient, now, sealed)
+        return Packet(PacketType.DM, ttl, id, identity.id, recipient, now, sealed)
     }
 
     /** Engine thread only. */
     private fun sendEncrypted(to: GroupMember, plain: ByteArray) {
         router.sendOwn(buildDm(to, plain, System.currentTimeMillis()))
+    }
+
+    // ------------------------------------------------------------ typing
+
+    private val _typing = MutableStateFlow<Map<String, Map<String, Long>>>(emptyMap())
+    /** Chat id to who is typing there (sender id to when it stops counting). */
+    val typing: StateFlow<Map<String, Map<String, Long>>> = _typing.asStateFlow()
+    private val lastTypingSent = HashMap<String, Long>()
+
+    /** Call as the user types. Tells the other people in range at most once every few seconds. */
+    fun typing(chatId: String) {
+        val now = System.currentTimeMillis()
+        if (now - (lastTypingSent[chatId] ?: 0L) < TYPING_SEND_MS) return
+        lastTypingSent[chatId] = now
+        val group = _groups.value.firstOrNull { it.chatId == chatId }
+        val contact = _contacts.value.firstOrNull { it.idHex == chatId }
+        handler.post {
+            val targets = when {
+                group != null -> group.members.map { it to Hex.decode(group.idHex) }
+                contact != null -> listOf(GroupMember(contact.idHex, contact.pub) to ByteArray(Envelope.GROUP_ID_SIZE))
+                else -> emptyList()
+            }
+            targets.filter { !_blocked.value.contains(it.first.idHex) }.forEach { (to, gid) ->
+                router.sendEphemeral(buildDm(to, Envelope.encodeTyping(gid), System.currentTimeMillis(), ttl = 1))
+            }
+        }
+    }
+
+    private fun setTyping(chatId: String, senderHex: String) {
+        val until = System.currentTimeMillis() + TYPING_SHOW_MS
+        _typing.update { it + (chatId to ((it[chatId] ?: emptyMap()) + (senderHex to until))) }
+        handler.postDelayed({ pruneTyping() }, TYPING_SHOW_MS + 100)
+    }
+
+    private fun clearTyping(chatId: String, senderHex: String) {
+        _typing.update { map ->
+            val inner = map[chatId] ?: return@update map
+            if (!inner.containsKey(senderHex)) map else map + (chatId to (inner - senderHex))
+        }
+    }
+
+    private fun pruneTyping() {
+        val now = System.currentTimeMillis()
+        _typing.update { map -> map.mapValues { (_, inner) -> inner.filterValues { it > now } }.filterValues { it.isNotEmpty() } }
     }
 
     /** Name for a person in a group: a contact, someone nearby, or a short code. */
@@ -824,6 +868,17 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 scheduleSave(saveGroups)
                 true
             }
+            is Envelope.Typing -> {
+                val oneToOne = body.groupId.all { it == 0.toByte() }
+                val chatId = if (oneToOne) {
+                    if (contact != null) senderHex else null
+                } else {
+                    val gid = Hex.encode(body.groupId)
+                    _groups.value.firstOrNull { it.idHex == gid && it.members.any { m -> m.idHex == senderHex } }?.chatId
+                }
+                if (chatId != null) setTyping(chatId, senderHex)
+                true
+            }
             is Envelope.Control -> handleControl(body, senderHex, contact)
             is Envelope.Seen -> {
                 val oneToOne = body.groupId.all { it == 0.toByte() }
@@ -1001,6 +1056,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     // ------------------------------------------------------------ messages + persistence
 
     private fun addMessage(msg: Msg) {
+        if (!msg.outgoing) clearTyping(msg.contactId, msg.senderId ?: msg.contactId)
         _messages.update { map ->
             val current = map[msg.contactId].orEmpty()
             if (current.any { it.id == msg.id }) {
@@ -1124,6 +1180,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val MAX_ALERTS = 30
         const val MAX_GROUPS = 30
         const val CHANGE_WINDOW_MS = 24L * 60 * 60 * 1000
+        const val TYPING_SEND_MS = 3_000L
+        const val TYPING_SHOW_MS = 5_000L
         const val MAX_MESSAGES_PER_CONTACT = 500
     }
 }

@@ -29,6 +29,7 @@ object Envelope {
     const val DELETE: Byte = 10
     const val REACT: Byte = 11
     const val SEEN: Byte = 12
+    const val TYPING: Byte = 13
     const val MAX_SEEN_REFS = 30
     const val MESSAGE_ID_SIZE = 8
     const val MAX_EMOJI_BYTES = 16
@@ -48,6 +49,14 @@ object Envelope {
     }
 
     class Seen(val groupId: ByteArray, val refs: List<ByteArray>) : Body
+
+    /** "I am typing" in a chat. Not stored and not relayed: only meaningful right now, to people in range. */
+    class Typing(val groupId: ByteArray) : Body
+
+    fun encodeTyping(groupId: ByteArray): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE)
+        return byteArrayOf(TYPING) + groupId
+    }
     class Edit(override val groupId: ByteArray, override val ref: ByteArray, val text: String) : Control
     class Delete(override val groupId: ByteArray, override val ref: ByteArray) : Control
     class React(override val groupId: ByteArray, override val ref: ByteArray, val emoji: String) : Control
@@ -133,6 +142,10 @@ object Envelope {
                     plain.copyOfRange(1 + GROUP_ID_SIZE, head),
                     String(plain, head, plain.size - head, Charsets.UTF_8),
                 )
+            }
+            TYPING -> {
+                if (plain.size != 1 + GROUP_ID_SIZE) return null
+                Typing(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             }
             SEEN -> {
                 val head = 2 + GROUP_ID_SIZE

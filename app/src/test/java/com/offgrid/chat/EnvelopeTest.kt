@@ -114,4 +114,13 @@ class EnvelopeTest {
         assertNull(Backup.open("correct horse", "hello", iterations = 1000))
         assertNotNull(Backup.open("correct horse", "  $text\n", iterations = 1000))
     }
+
+    @Test
+    fun typingRoundTrip() {
+        val gid = ByteArray(Envelope.GROUP_ID_SIZE) { (it + 1).toByte() }
+        val body = Envelope.decode(Envelope.encodeTyping(gid))
+        assertTrue(body is Envelope.Typing)
+        assertArrayEquals(gid, (body as Envelope.Typing).groupId)
+        assertNull(Envelope.decode(byteArrayOf(Envelope.TYPING, 1, 2)))
+    }
 }

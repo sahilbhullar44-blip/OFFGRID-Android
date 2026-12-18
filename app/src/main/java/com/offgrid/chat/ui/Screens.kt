@@ -1046,6 +1046,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     val blockedMap by repo.blocked.collectAsState()
     val isBlocked = blockedMap.containsKey(contactId)
     val mutedSet by repo.muted.collectAsState()
+    val typingNow by repo.typing.collectAsState()
     var confirmDeleteContact by remember { mutableStateOf(false) }
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
@@ -1070,10 +1071,11 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val typers = typingNow[contactId].orEmpty()
                 Text(
-                    "Code " + contactId.take(8),
+                    if (typers.isNotEmpty()) "typing…" else "Code " + contactId.take(8),
                     fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (typers.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             ChatMenu(
@@ -1138,7 +1140,10 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
                 value = text,
-                onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) text = it },
+                onValueChange = {
+                    if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) text = it
+                    if (it.isNotEmpty() && editing == null) repo.typing(contactId)
+                },
                 placeholder = { Text("Message") },
                 colors = fieldColors(),
                 shape = RoundedCornerShape(20.dp),
@@ -1227,6 +1232,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     var confirmRemove by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
     val mutedSet by repo.muted.collectAsState()
+    val typingNow by repo.typing.collectAsState()
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
     LaunchedEffect(group == null) { if (group == null) onBack() }
@@ -1247,10 +1253,17 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 val people = group?.members.orEmpty().joinToString { m ->
                     contacts.firstOrNull { it.idHex == m.idHex }?.name ?: repo.nameOf(m.idHex)
                 }
+                val typerNames = typingNow[chatId].orEmpty().keys.map { repo.nameOf(it).substringBefore(' ') }
+                val typingText = when (typerNames.size) {
+                    0 -> null
+                    1 -> typerNames[0] + " is typing…"
+                    2 -> typerNames[0] + " and " + typerNames[1] + " are typing…"
+                    else -> typerNames.size.toString() + " people are typing…"
+                }
                 Text(
-                    (if (group != null && repo.isAdmin(group)) "You (admin), " else "You, ") + people,
+                    typingText ?: ((if (group != null && repo.isAdmin(group)) "You (admin), " else "You, ") + people),
                     fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (typingText != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1294,7 +1307,10 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
                 value = text,
-                onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) text = it },
+                onValueChange = {
+                    if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) text = it
+                    if (it.isNotEmpty() && editing == null) repo.typing(chatId)
+                },
                 placeholder = { Text("Message the group") },
                 colors = fieldColors(),
                 shape = RoundedCornerShape(20.dp),
@@ -1905,6 +1921,7 @@ private val guideTopics = listOf(
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
             "Mute a chat from the ⋮ menu at the top of it: messages still arrive and count as unread, but no notification pops up. Works for contacts and groups.",
+            "While someone is typing you see typing… under their name (in a group, who is typing). It only shows for people in range.",
             "Two grey ticks mean delivered. Blue ticks mean the other person has opened the chat and seen it.",
             "Press and hold a message: react with an emoji, copy, forward, edit, or delete.",
             "Edit and Delete for everyone work on your own messages for 24 hours. The other person needs the new version of the app and must be in range or reachable by relay. Delete for me only removes it on your phone.",

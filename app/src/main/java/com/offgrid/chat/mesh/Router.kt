@@ -60,6 +60,14 @@ class Router(
     }
     private val buckets = HashMap<String, Bucket>()
 
+    /** Send a packet to the phones in range right now only: not kept, not resent later. For short-lived signals. */
+    @Synchronized
+    fun sendEphemeral(packet: Packet) {
+        seen[packet.idHex] = HashSet()
+        val data = packet.encode()
+        for (peer in host.peers()) host.sendTo(peer, data)
+    }
+
     /** Send a packet created by this phone. It is also kept for store-and-forward. */
     @Synchronized
     fun sendOwn(packet: Packet) {
