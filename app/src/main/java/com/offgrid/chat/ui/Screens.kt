@@ -1389,6 +1389,38 @@ private fun NewGroupDialog(repo: Repository, onDismiss: () -> Unit, onCreated: (
 }
 
 @Composable
+private fun BlockedDialog(repo: Repository, onDismiss: () -> Unit) {
+    val blocked by repo.blocked.collectAsState()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Blocked people") },
+        text = {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                if (blocked.isEmpty()) Text("No one is blocked.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                blocked.forEach { (id, name) ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                            Text(name.ifEmpty { "Unknown" }, fontWeight = FontWeight.Medium)
+                            Text("Code ${id.take(8)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { repo.unblock(id) }) { Text("Unblock") }
+                    }
+                }
+                if (blocked.isNotEmpty()) {
+                    Text(
+                        "After you unblock, they can send you a message request again.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
 private fun BackupDialog(repo: Repository, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -1678,6 +1710,7 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit, onGuide: () -> Unit) 
     var showBackup by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
     var showRestore by remember { mutableStateOf(false) }
+    var showBlocked by remember { mutableStateOf(false) }
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         repo.sendSos()
     }
@@ -1745,6 +1778,10 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit, onGuide: () -> Unit) 
                 menuOpen = false
                 onGuide()
             })
+            DropdownMenuItem(text = { Text("Blocked people") }, onClick = {
+                menuOpen = false
+                showBlocked = true
+            })
             DropdownMenuItem(text = { Text("Back up identity") }, onClick = {
                 menuOpen = false
                 showBackup = true
@@ -1766,6 +1803,7 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit, onGuide: () -> Unit) 
     }
 
     if (showBackup) BackupDialog(repo, onDismiss = { showBackup = false })
+    if (showBlocked) BlockedDialog(repo, onDismiss = { showBlocked = false })
     if (showRestore) RestoreDialog(repo, onDismiss = { showRestore = false })
     if (confirmRestore) {
         AlertDialog(

@@ -103,11 +103,13 @@ class Storage(private val dir: File) {
         dir.listFiles()?.forEach { it.delete() }
     }
 
-    fun loadBlocked(): List<String> = parse("blocked.json") { o -> o.getString("id") }
+    /** Blocked people: node id to the name they had when blocked (may be empty for older entries). */
+    fun loadBlocked(): Map<String, String> =
+        parse("blocked.json") { o -> o.getString("id") to o.optString("name", "") }.toMap()
 
-    fun saveBlocked(list: Collection<String>) = write(
+    fun saveBlocked(map: Map<String, String>) = write(
         "blocked.json",
-        JSONArray().also { arr -> list.forEach { arr.put(JSONObject().put("id", it)) } }.toString(),
+        JSONArray().also { arr -> map.forEach { (id, name) -> arr.put(JSONObject().put("id", id).put("name", name)) } }.toString(),
     )
 
     fun loadMessages(): List<Msg> = parse("messages.json") { o ->

@@ -113,7 +113,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 2000
     }
 
-    private val _blocked = MutableStateFlow(storage.loadBlocked().toSet())
+    private val _blocked = MutableStateFlow(storage.loadBlocked())
+    /** People you blocked: id to name. */
+    val blocked: StateFlow<Map<String, String>> = _blocked.asStateFlow()
 
     private val _nearby = MutableStateFlow<List<NearbyPeer>>(emptyList())
     /** Phones in Bluetooth range right now that have introduced themselves. */
@@ -459,8 +461,15 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         clearRequest(idHex)
     }
 
+    /** Lets a blocked person write to you again (they arrive as a new message request). */
+    fun unblock(idHex: String) {
+        _blocked.update { it - idHex }
+        scheduleSave(saveBlocked)
+    }
+
     fun blockRequest(idHex: String) {
-        _blocked.update { it + idHex }
+        val name = _requests.value.firstOrNull { it.idHex == idHex }?.name.orEmpty()
+        _blocked.update { it + (idHex to name) }
         _messages.update { it - idHex }
         clearRequest(idHex)
         scheduleSave(saveBlocked)
