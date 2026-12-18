@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "com.offgrid.chat"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.offgrid.chat"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         // CI sets GITHUB_RUN_NUMBER, so every GitHub build gets a higher version (0.1.<run>).
         val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionCode = build
