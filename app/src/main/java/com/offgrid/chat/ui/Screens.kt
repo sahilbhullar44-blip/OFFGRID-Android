@@ -1863,7 +1863,7 @@ private val guideTopics = listOf(
             "Two grey ticks mean delivered. Blue ticks mean the other person has opened the chat and seen it.",
             "Press and hold a message: react with an emoji, copy, forward, edit, or delete.",
             "Edit and Delete for everyone work on your own messages for 24 hours. The other person needs the new version of the app and must be in range or reachable by relay. Delete for me only removes it on your phone.",
-            "Swipe a contact right to delete it. In a chat, Remove does the same.",
+            "Swipe a contact right to delete it. In a chat, tap Block at the top to stop someone messaging you. The chat stays, and Unblock (in the chat, or Me, menu, Blocked people) continues from where you left off.",
         ),
     ),
     GuideTopic(
@@ -1899,7 +1899,7 @@ private val guideTopics = listOf(
         listOf(
             "Bluetooth reaches about 10 to 30 metres between phones. More phones around means a longer reach.",
             "Names are chosen by each person. If it matters, compare the short code under the name.",
-            "Blocked people are ignored silently.",
+            "Blocked people are ignored silently. Their messages are not saved while blocked.",
             "Only the Instagram support link needs the internet.",
         ),
     ),
