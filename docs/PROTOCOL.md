@@ -68,3 +68,10 @@ Types: `1` DM, `2` SOS, `3` ACK, `4` HELLO, `5` INTRO.
 - Block: a blocked phone is ignored silently; Me, the three dots, Blocked people lists them and can unblock.
 - Backup: `offgrid-backup:1:` + base64url(salt16 | nonce12 | AES-256-GCM). Key = PBKDF2-HMAC-SHA256(passphrase, 150k). Holds key pair, name, contacts, groups. No chats.
 - Unread: each conversation stores the time it was last open; newer incoming messages are unread.
+
+## Message actions and seen
+- Group text is now `0x01 gid(8) | mid(8) | text`; `mid` is the author's random message id, the same on every member's phone.
+- A message ref is `mid` in groups and the packet id in 1:1 chats. `gid` is all zeros for 1:1.
+- Control messages, all normal encrypted DMs: `0x09` edit (`gid|ref|text`), `0x0A` delete (`gid|ref`), `0x0B` react (`gid|ref|emoji`, empty removes), `0x0C` seen (`gid|count|refs x 8`, max 30).
+- Only the author may edit or delete. Anyone may react. A control message for an unknown ref is retried until the 24 h store expires.
+- Seen receipts are sent when the chat is opened in the foreground, only for messages younger than 24 h.
