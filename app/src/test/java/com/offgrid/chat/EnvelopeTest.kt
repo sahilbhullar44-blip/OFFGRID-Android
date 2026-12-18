@@ -123,4 +123,19 @@ class EnvelopeTest {
         assertArrayEquals(gid, (body as Envelope.Typing).groupId)
         assertNull(Envelope.decode(byteArrayOf(Envelope.TYPING, 1, 2)))
     }
+
+    @Test
+    fun fileOfferAndReplyRoundTrip() {
+        val fid = ByteArray(Envelope.FILE_ID_SIZE) { (it + 3).toByte() }
+        val offer = Envelope.decode(Envelope.encodeFileOffer(fid, 1_234_567L, "photo ਸ.jpg"))
+        assertTrue(offer is Envelope.FileOffer)
+        offer as Envelope.FileOffer
+        assertArrayEquals(fid, offer.fileId)
+        assertEquals(1_234_567L, offer.size)
+        assertEquals("photo ਸ.jpg", offer.name)
+        val reply = Envelope.decode(Envelope.encodeFileReply(fid, true)) as Envelope.FileReply
+        assertTrue(reply.accept)
+        assertTrue(!(Envelope.decode(Envelope.encodeFileReply(fid, false)) as Envelope.FileReply).accept)
+        assertNull(Envelope.decode(byteArrayOf(Envelope.FILE_OFFER, 1, 2, 3)))
+    }
 }

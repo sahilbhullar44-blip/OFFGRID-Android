@@ -129,6 +129,12 @@ class Storage(private val dir: File) {
             edited = o.optBoolean("e", false),
             deleted = o.optBoolean("x", false),
             seen = o.optBoolean("sn", false),
+            fid = if (o.has("fi")) o.getString("fi") else null,
+            fname = if (o.has("fn")) o.getString("fn") else null,
+            fsize = o.optLong("fz", 0),
+            // a transfer that was running when the app stopped is over
+            fstate = if (o.has("fs")) o.getString("fs").let { if (FileState.inFlight(it)) FileState.FAILED else it } else null,
+            fpath = if (o.has("fp")) o.getString("fp") else null,
             reactions = o.optJSONObject("r")?.let { r -> r.keys().asSequence().associateWith { k -> r.getString(k) } } ?: emptyMap(),
         )
     }
@@ -147,6 +153,12 @@ class Storage(private val dir: File) {
                             if (it.edited) o.put("e", true)
                             if (it.deleted) o.put("x", true)
                             if (it.seen) o.put("sn", true)
+                            if (it.fid != null) {
+                                o.put("fi", it.fid).put("fz", it.fsize)
+                                if (it.fname != null) o.put("fn", it.fname)
+                                if (it.fstate != null) o.put("fs", it.fstate)
+                                if (it.fpath != null) o.put("fp", it.fpath)
+                            }
                             if (it.reactions.isNotEmpty()) o.put("r", JSONObject(it.reactions))
                         },
                 )

@@ -28,9 +28,27 @@ data class Msg(
     val reactions: Map<String, String> = emptyMap(),
     /** Outgoing: the other person has read it. Incoming: we have told the sender that we read it. */
     val seen: Boolean = false,
+    /** A file in a one-to-one chat: its id (hex), name, size, state (see [FileState]) and where the received copy is kept. */
+    val fid: String? = null,
+    val fname: String? = null,
+    val fsize: Long = 0,
+    val fstate: String? = null,
+    val fpath: String? = null,
 ) {
     /** What other phones call this message in edits, deletes and reactions. */
     val ref: String get() = gmid ?: id
+}
+
+object FileState {
+    const val OFFER = "offer" // incoming, waiting for our answer
+    const val WAITING = "waiting" // outgoing, waiting for their answer
+    const val SENDING = "sending"
+    const val RECEIVING = "receiving"
+    const val DONE = "done"
+    const val FAILED = "failed"
+    const val DECLINED = "declined"
+
+    fun inFlight(s: String?) = s == WAITING || s == SENDING || s == RECEIVING
 }
 
 /** One other person in a group. Their key is all that is needed to encrypt to them. */

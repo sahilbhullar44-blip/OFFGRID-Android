@@ -31,6 +31,10 @@ object Envelope {
     const val SEEN: Byte = 12
     const val TYPING: Byte = 13
     const val DECLINED: Byte = 14
+    const val FILE_OFFER: Byte = 15
+    const val FILE_REPLY: Byte = 16
+    const val FILE_ID_SIZE = 8
+    const val MAX_FILE_NAME_BYTES = 100
     const val MAX_SEEN_REFS = 30
     const val MESSAGE_ID_SIZE = 8
     const val MAX_EMOJI_BYTES = 16
@@ -64,6 +68,24 @@ object Envelope {
     class Update(val groupId: ByteArray, val memberKeys: List<ByteArray>) : Body
     class Removed(val groupId: ByteArray) : Body
     class Left(val groupId: ByteArray) : Body
+
+    /** "I want to send you this file" (one-to-one chats only). The file itself goes over Nearby Connections. */
+    class FileOffer(val fileId: ByteArray, val size: Long, val name: String) : Body
+
+    /** Answer to a [FileOffer]. */
+    class FileReply(val fileId: ByteArray, val accept: Boolean) : Body
+
+    fun encodeFileOffer(fileId: ByteArray, size: Long, name: String): ByteArray {
+        require(fileId.size == FILE_ID_SIZE && size >= 0)
+        var sizeBytes = ByteArray(8)
+        for (i in 0 until 8) sizeBytes[i] = (size shr (56 - 8 * i)).toByte()
+        return byteArrayOf(FILE_OFFER) + fileId + sizeBytes + fitUtf8(name, MAX_FILE_NAME_BYTES).toByteArray(Charsets.UTF_8)
+    }
+
+    fun encodeFileReply(fileId: ByteArray, accept: Boolean): ByteArray {
+        require(fileId.size == FILE_ID_SIZE)
+        return byteArrayOf(FILE_REPLY) + fileId + byteArrayOf(if (accept) 1 else 0)
+    }
 
     /** Sent back to whoever tried to add us to a group when we blocked them. */
     class Declined(val groupId: ByteArray) : Body
@@ -193,6 +215,18 @@ object Envelope {
                 )
             }
             LEFT -> if (plain.size != 1 + GROUP_ID_SIZE) null else Left(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
+            FILE_OFFER -> {
+                val head = 1 + FILE_ID_SIZE + 8
+                if (plain.size <= head || plain.size > head + MAX_FILE_NAME_BYTES) return null
+                var size = 0L
+                for (i in 0 until 8) size = (size shl 8) or (plain[1 + FILE_ID_SIZE + i].toLong() and 0xff)
+                if (size < 0) return null
+                FileOffer(plain.copyOfRange(1, 1 + FILE_ID_SIZE), size, String(plain, head, plain.size - head, Charsets.UTF_8))
+            }
+            FILE_REPLY -> {
+                if (plain.size != 1 + FILE_ID_SIZE + 1) return null
+                FileReply(plain.copyOfRange(1, 1 + FILE_ID_SIZE), plain[1 + FILE_ID_SIZE].toInt() == 1)
+            }
             DECLINED -> if (plain.size != 1 + GROUP_ID_SIZE) null else Declined(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             REMOVED -> if (plain.size != 1 + GROUP_ID_SIZE) null else Removed(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             INVITE -> {

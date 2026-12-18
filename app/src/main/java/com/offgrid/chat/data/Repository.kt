@@ -11,7 +11,10 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Handler
+import android.net.Uri
 import android.os.HandlerThread
+import android.os.Looper
+import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -281,7 +284,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     fun canChange(msg: Msg): Boolean =
-        msg.outgoing && !msg.deleted && System.currentTimeMillis() - msg.ts < CHANGE_WINDOW_MS
+        msg.outgoing && !msg.deleted && msg.fid == null && System.currentTimeMillis() - msg.ts < CHANGE_WINDOW_MS
 
     /** Puts (or, with the same emoji again, takes away) your reaction on a message. */
     fun react(chatId: String, msgId: String, emoji: String) {
@@ -317,6 +320,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     /** Removes the message from this phone only. */
     fun deleteForMe(chatId: String, msgId: String) {
+        findMessage(chatId, msgId)?.let { m -> m.fpath?.let { File(it).delete() } }
         _messages.update { map ->
             val list = map[chatId] ?: return@update map
             map + (chatId to list.filter { it.id != msgId })
@@ -446,6 +450,156 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     /** Engine thread only. */
     private fun sendEncrypted(to: GroupMember, plain: ByteArray) {
         router.sendOwn(buildDm(to, plain, System.currentTimeMillis()))
+    }
+
+    // ------------------------------------------------------------ files
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val fileTransfer = FileTransfer(app, object : FileTransfer.Listener {
+        override fun onSent(fileId: String) {
+            handler.post {
+                setFileState(fileId, FileState.DONE)
+                outFile(fileId).delete()
+            }
+        }
+
+        override fun onReceived(fileId: String, sealed: ByteArray) {
+            handler.post { finishReceive(fileId, sealed) }
+        }
+
+        override fun onFailed(fileId: String) {
+            handler.post {
+                setFileState(fileId, FileState.FAILED)
+                outFile(fileId).delete()
+            }
+        }
+    })
+
+    /** The encrypted copy of a file we are sending, kept until it is delivered or the offer ends. */
+    private fun outFile(fid: String) = File(app.cacheDir, "out_$fid.enc")
+
+    private fun findFile(fid: String): Msg? = _messages.value.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.fid == fid } }
+
+    private fun setFileState(fid: String, state: String, path: String? = null) {
+        _messages.update { map ->
+            map.mapValues { (_, list) ->
+                list.map { if (it.fid == fid && it.fstate != state) it.copy(fstate = state, fpath = path ?: it.fpath) else it }
+            }
+        }
+        scheduleSave(saveMessages)
+    }
+
+    private fun safeFileName(raw: String): String =
+        raw.filter { !it.isISOControl() && it != '/' && it != '\\' }.trim().ifEmpty { "file" }
+
+    private fun sendEphemeralTo(contact: Contact, plain: ByteArray) {
+        router.sendEphemeral(buildDm(GroupMember(contact.idHex, contact.pub), plain, System.currentTimeMillis(), ttl = 1))
+    }
+
+    /** Offers a file to a contact in a one-to-one chat. Returns an error message, or null when the offer went out. */
+    fun sendFile(contactId: String, uri: Uri): String? {
+        val contact = _contacts.value.firstOrNull { it.idHex == contactId } ?: return "Contact not found."
+        if (_blocked.value.containsKey(contactId)) return "You blocked this person."
+        var name = "file"
+        var size = -1L
+        try {
+            app.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val si = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (ni >= 0) c.getString(ni)?.let { name = it }
+                    if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        if (size > MAX_FILE_BYTES) return "Files up to 15 MB only."
+        val plain = try {
+            app.contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > MAX_FILE_BYTES) return "Files up to 15 MB only."
+                }
+                out.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return "Could not read that file."
+        if (plain.isEmpty()) return "That file is empty."
+        val shownName = safeFileName(name)
+        val fid = Crypto.randomBytes(Envelope.FILE_ID_SIZE)
+        val fidHex = Hex.encode(fid)
+        val sealed = Crypto.seal(identity.sharedKey(contact.pub), plain, Packet.aad(fid, identity.id, Hex.decode(contactId)))
+        try {
+            outFile(fidHex).writeBytes(sealed)
+        } catch (_: Exception) {
+            return "Not enough space to send that file."
+        }
+        addMessage(
+            Msg(
+                fidHex, contactId, "\uD83D\uDCCE $shownName", outgoing = true, ts = System.currentTimeMillis(), delivered = false,
+                fid = fidHex, fname = shownName, fsize = plain.size.toLong(), fstate = FileState.WAITING,
+            ),
+        )
+        handler.post {
+            val offer = Envelope.encodeFileOffer(fid, plain.size.toLong(), shownName)
+            sendEphemeralTo(contact, offer)
+            handler.postDelayed({ sendEphemeralTo(contact, offer) }, 1500) // once more, in case the first was missed
+        }
+        handler.postDelayed({
+            if (findFile(fidHex)?.fstate == FileState.WAITING) {
+                setFileState(fidHex, FileState.FAILED)
+                outFile(fidHex).delete()
+            }
+        }, OFFER_WAIT_MS)
+        return null
+    }
+
+    /** Receiver: accept or decline an offered file. */
+    fun answerFile(fid: String, accept: Boolean) {
+        val m = findFile(fid) ?: return
+        if (m.outgoing || m.fstate != FileState.OFFER) return
+        val contact = _contacts.value.firstOrNull { it.idHex == m.contactId } ?: return
+        setFileState(fid, if (accept) FileState.RECEIVING else FileState.DECLINED)
+        handler.post {
+            val reply = Envelope.encodeFileReply(Hex.decode(fid), accept)
+            sendEphemeralTo(contact, reply)
+            handler.postDelayed({ sendEphemeralTo(contact, reply) }, 1500)
+        }
+        if (accept) mainHandler.post { fileTransfer.receive(fid, _name.value) }
+    }
+
+    /** Stops a file that is waiting or moving. */
+    fun cancelFile(fid: String) {
+        val m = findFile(fid) ?: return
+        if (!FileState.inFlight(m.fstate)) return
+        setFileState(fid, FileState.FAILED)
+        outFile(fid).delete()
+        mainHandler.post { fileTransfer.cancel(fid) }
+    }
+
+    private fun finishReceive(fid: String, sealed: ByteArray) {
+        val m = findFile(fid) ?: return
+        val contact = _contacts.value.firstOrNull { it.idHex == m.contactId }
+        val plain = contact?.let {
+            Crypto.open(identity.sharedKey(it.pub), sealed, Packet.aad(Hex.decode(fid), Hex.decode(m.contactId), identity.id))
+        }
+        if (plain == null || plain.size.toLong() != m.fsize) {
+            setFileState(fid, FileState.FAILED)
+            return
+        }
+        try {
+            val dir = File(app.filesDir, "received").apply { mkdirs() }
+            val file = File(dir, fid + "_" + (m.fname ?: "file"))
+            file.writeBytes(plain)
+            setFileState(fid, FileState.DONE, file.absolutePath)
+        } catch (_: Exception) {
+            setFileState(fid, FileState.FAILED)
+        }
     }
 
     // ------------------------------------------------------------ typing
@@ -898,6 +1052,33 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 scheduleSave(saveGroups)
                 true
             }
+            is Envelope.FileOffer -> {
+                if (contact == null || body.size > MAX_FILE_BYTES) return true // files only from contacts
+                val fidHex = Hex.encode(body.fileId)
+                val shown = safeFileName(body.name)
+                addMessage(
+                    Msg(
+                        fidHex, senderHex, "\uD83D\uDCCE $shown", outgoing = false, ts = now, delivered = true,
+                        fid = fidHex, fname = shown, fsize = body.size, fstate = FileState.OFFER,
+                    ),
+                )
+                notifyConversation(senderHex, contact.name)
+                true
+            }
+            is Envelope.FileReply -> {
+                val fidHex = Hex.encode(body.fileId)
+                val m = findFile(fidHex)
+                if (m != null && m.outgoing && m.contactId == senderHex && m.fstate == FileState.WAITING) {
+                    if (body.accept) {
+                        setFileState(fidHex, FileState.SENDING)
+                        mainHandler.post { fileTransfer.send(fidHex, outFile(fidHex)) }
+                    } else {
+                        setFileState(fidHex, FileState.DECLINED)
+                        outFile(fidHex).delete()
+                    }
+                }
+                true
+            }
             is Envelope.Typing -> {
                 val oneToOne = body.groupId.all { it == 0.toByte() }
                 val chatId = if (oneToOne) {
@@ -1209,6 +1390,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val MAX_ALERTS = 30
         const val MAX_GROUPS = 30
         const val CHANGE_WINDOW_MS = 24L * 60 * 60 * 1000
+        const val MAX_FILE_BYTES = 15 * 1024 * 1024
+        const val OFFER_WAIT_MS = 90_000L
         const val TYPING_SEND_MS = 3_000L
         const val TYPING_SHOW_MS = 5_000L
         const val MAX_MESSAGES_PER_CONTACT = 500

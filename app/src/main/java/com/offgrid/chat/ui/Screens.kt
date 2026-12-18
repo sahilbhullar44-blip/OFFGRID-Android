@@ -12,6 +12,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import java.io.File
+import com.offgrid.chat.data.FileState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.activity.compose.BackHandler
@@ -1045,6 +1049,16 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     var editing by remember { mutableStateOf<Msg?>(null) }
     var forwarding by remember { mutableStateOf<Msg?>(null) }
     val toastContext = LocalContext.current
+    val withWifiPermission = rememberNearbyWifiPermission()
+    val fileScope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            fileScope.launch {
+                val error = withContext(Dispatchers.IO) { repo.sendFile(contactId, uri) }
+                if (error != null) Toast.makeText(toastContext, error, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     var confirmRemove by remember { mutableStateOf(false) }
     val blockedMap by repo.blocked.collectAsState()
     val isBlocked = blockedMap.containsKey(contactId)
@@ -1111,7 +1125,21 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages.asReversed(), key = { it.id }) { Bubble(it, onLongPress = { m -> selected = m }) }
+            items(messages.asReversed(), key = { it.id }) { Bubble(
+                it,
+                onLongPress = { m -> selected = m },
+                onFile = { m, action ->
+                    val fid = m.fid
+                    if (fid != null) {
+                        when (action) {
+                            "accept" -> withWifiPermission { repo.answerFile(fid, true) }
+                            "decline" -> repo.answerFile(fid, false)
+                            "cancel" -> repo.cancelFile(fid)
+                            "open" -> openReceivedFile(toastContext, m)
+                        }
+                    }
+                },
+            ) }
         }
         if (bytes > 120) {
             Text(
@@ -1141,6 +1169,12 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             }
         } else {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (editing == null) {
+                TextButton(
+                    onClick = { withWifiPermission { picker.launch("*/*") } },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("\uD83D\uDCCE", fontSize = 20.sp) }
+            }
             TextField(
                 value = text,
                 onValueChange = {
@@ -1683,11 +1717,61 @@ private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String
     }
 }
 
+private fun formatSize(bytes: Long): String = when {
+    bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
+    bytes >= 1024 -> (bytes / 1024).toString() + " KB"
+    else -> "$bytes B"
+}
+
+private fun openReceivedFile(context: android.content.Context, msg: Msg) {
+    val path = msg.fpath ?: return
+    val file = File(path)
+    if (!file.exists()) {
+        Toast.makeText(context, "The file is no longer on this phone.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(Intent.createChooser(view, "Open with"))
+    } catch (_: Exception) {
+        Toast.makeText(context, "No app on this phone can open this file.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Wi-Fi/nearby permission that file transfer needs on Android 13+. Runs the action once it is granted. */
+@Composable
+private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val action = pending
+        pending = null
+        if (ok) action?.invoke() else Toast.makeText(context, "Allow nearby devices to send or receive files.", Toast.LENGTH_LONG).show()
+    }
+    return { action ->
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pending = action
+            launcher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            action()
+        }
+    }
+}
+
 private val reactionChoices = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 private val seenBlue = Color(0xFF34B7F1)
 
 @Composable
-private fun Bubble(msg: Msg, senderName: String? = null, onLongPress: ((Msg) -> Unit)? = null) {
+private fun Bubble(
+    msg: Msg,
+    senderName: String? = null,
+    onLongPress: ((Msg) -> Unit)? = null,
+    onFile: ((Msg, String) -> Unit)? = null,
+) {
     val outgoing = msg.outgoing
     Column(
         Modifier.fillMaxWidth(),
@@ -1735,8 +1819,37 @@ private fun Bubble(msg: Msg, senderName: String? = null, onLongPress: ((Msg) -> 
                 }
             }
         }
+        if (msg.fid != null && !msg.deleted && onFile != null) {
+            val label = when (msg.fstate) {
+                FileState.OFFER -> "Wants to send you this file"
+                FileState.WAITING -> "Waiting for them to accept…"
+                FileState.SENDING -> "Sending… keep both phones close"
+                FileState.RECEIVING -> "Receiving… keep both phones close"
+                FileState.DONE -> if (outgoing) "Sent" else "Received"
+                FileState.DECLINED -> "Declined"
+                else -> "Failed. Try again with both phones close."
+            }
+            Text(
+                label + " · " + formatSize(msg.fsize),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+            Row {
+                when (msg.fstate) {
+                    FileState.OFFER -> {
+                        TextButton(onClick = { onFile(msg, "accept") }) { Text("Accept") }
+                        TextButton(onClick = { onFile(msg, "decline") }) { Text("Decline") }
+                    }
+                    FileState.WAITING, FileState.SENDING, FileState.RECEIVING ->
+                        TextButton(onClick = { onFile(msg, "cancel") }) { Text("Cancel") }
+                    FileState.DONE -> if (!outgoing) TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
+                    else -> Unit
+                }
+            }
+        }
         Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (outgoing && !msg.deleted) {
+            if (outgoing && !msg.deleted && msg.fid == null) {
                 Text(
                     if (msg.delivered || msg.seen) "✓✓" else "✓",
                     fontSize = 11.sp,
@@ -1817,10 +1930,12 @@ private fun MessageActionsDialog(
                         clipboard.setText(AnnotatedString(msg.text))
                         onDismiss()
                     }) { Text("Copy") }
-                    TextButton(onClick = {
-                        onDismiss()
-                        onForward(msg)
-                    }) { Text("Forward") }
+                    if (msg.fid == null) {
+                        TextButton(onClick = {
+                            onDismiss()
+                            onForward(msg)
+                        }) { Text("Forward") }
+                    }
                     if (mine && changeable) {
                         TextButton(onClick = {
                             onDismiss()
@@ -1925,6 +2040,7 @@ private val guideTopics = listOf(
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
             "Mute a chat from the ⋮ menu at the top of it: messages still arrive and count as unread, but no notification pops up. Works for contacts and groups.",
             "While someone is typing you see typing… under their name (in a group, who is typing). It only shows for people in range.",
+            "Send a file: tap the paperclip in a chat, pick the file (up to 15 MB). The other person taps Accept and keeps their phone close to yours. It moves directly between the two phones, encrypted, with no internet. Files only work in one-to-one chats for now.",
             "Two grey ticks mean delivered. Blue ticks mean the other person has opened the chat and seen it.",
             "Press and hold a message: react with an emoji, copy, forward, edit, or delete.",
             "Edit and Delete for everyone work on your own messages for 24 hours. The other person needs the new version of the app and must be in range or reachable by relay. Delete for me only removes it on your phone.",
