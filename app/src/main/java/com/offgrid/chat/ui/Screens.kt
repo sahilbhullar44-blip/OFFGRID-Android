@@ -1078,7 +1078,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 )
             }
             TextButton(onClick = { confirmRemove = true }) {
-                Text("Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Block / Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -1162,15 +1162,21 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove ${contact?.name.orEmpty()}?") },
-            text = { Text("The conversation is deleted from this phone.") },
+            title = { Text(contact?.name.orEmpty()) },
+            text = { Text("Remove deletes the conversation from this phone. Block also stops this person from messaging you. You can unblock from Me, menu, Blocked people.") },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmRemove = false
-                    repo.removeContact(contactId)
-                }) { Text("Remove") }
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        confirmRemove = false
+                        repo.blockContact(contactId)
+                    }) { Text("Block", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = {
+                        confirmRemove = false
+                        repo.removeContact(contactId)
+                    }) { Text("Remove") }
+                    TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
         )
     }
 }

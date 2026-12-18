@@ -614,6 +614,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         scheduleSave(saveBlocked)
     }
 
+    /** Removes a contact and blocks them: their messages are dropped until you unblock them. */
+    fun blockContact(idHex: String) {
+        val name = _contacts.value.firstOrNull { it.idHex == idHex }?.name.orEmpty()
+        _blocked.update { it + (idHex to name) }
+        scheduleSave(saveBlocked)
+        removeContact(idHex)
+    }
+
     fun blockRequest(idHex: String) {
         val name = _requests.value.firstOrNull { it.idHex == idHex }?.name.orEmpty()
         _blocked.update { it + (idHex to name) }
