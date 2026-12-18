@@ -113,6 +113,16 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 2000
     }
 
+    private val _muted = MutableStateFlow(storage.loadMuted())
+    /** Chats you muted: still delivered and counted as unread, but no notification. */
+    val muted: StateFlow<Set<String>> = _muted.asStateFlow()
+
+    fun toggleMute(chatId: String) {
+        _muted.update { if (it.contains(chatId)) it - chatId else it + chatId }
+        scheduleSave(saveMuted)
+        if (_muted.value.contains(chatId)) cancelNotification(chatId)
+    }
+
     private val _blocked = MutableStateFlow(storage.loadBlocked())
     /** People you blocked: id to name. */
     val blocked: StateFlow<Map<String, String>> = _blocked.asStateFlow()
@@ -1005,6 +1015,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val saveContacts = Runnable { storage.saveContacts(_contacts.value) }
     private val saveMessages = Runnable { storage.saveMessages(_messages.value.values.flatten()) }
     private val saveRequests = Runnable { storage.saveRequests(_requests.value) }
+    private val saveMuted = Runnable { storage.saveMuted(_muted.value) }
     private val saveBlocked = Runnable { storage.saveBlocked(_blocked.value) }
     private val saveAlerts = Runnable { storage.saveAlerts(_alerts.value) }
     private val saveGroups = Runnable { storage.saveGroups(_groups.value) }
@@ -1030,7 +1041,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
      */
     @SuppressLint("MissingPermission")
     private fun notifyConversation(key: String, title: String, group: Boolean = false, request: Boolean = false) {
-        if (appInForeground) return
+        if (appInForeground || _muted.value.contains(key)) return
         val readAt = _readAt.value[key] ?: 0L
         val unread = _messages.value[key].orEmpty().filter { !it.outgoing && it.ts > readAt }
         if (unread.isEmpty()) return

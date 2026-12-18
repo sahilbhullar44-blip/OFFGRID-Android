@@ -1045,6 +1045,8 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     var confirmRemove by remember { mutableStateOf(false) }
     val blockedMap by repo.blocked.collectAsState()
     val isBlocked = blockedMap.containsKey(contactId)
+    val mutedSet by repo.muted.collectAsState()
+    var confirmDeleteContact by remember { mutableStateOf(false) }
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
     LaunchedEffect(contact == null) { if (contact == null) onBack() }
@@ -1074,9 +1076,14 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = { if (isBlocked) repo.unblock(contactId) else confirmRemove = true }) {
-                Text(if (isBlocked) "Unblock" else "Block", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            ChatMenu(
+                muted = mutedSet.contains(contactId),
+                onMute = { repo.toggleMute(contactId) },
+                items = listOf(
+                    (if (isBlocked) "Unblock" else "Block") to { if (isBlocked) repo.unblock(contactId) else confirmRemove = true },
+                    "Remove contact" to { confirmDeleteContact = true },
+                ),
+            )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         if (reinstalled != null) {
@@ -1168,6 +1175,21 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     }
     forwarding?.let { m -> ForwardDialog(repo, m, onDismiss = { forwarding = null }) }
 
+    if (confirmDeleteContact) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteContact = false },
+            title = { Text("Remove ${contact?.name.orEmpty()}?") },
+            text = { Text("The contact and this conversation are deleted from this phone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteContact = false
+                    repo.removeContact(contactId)
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteContact = false }) { Text("Cancel") } },
+        )
+    }
+
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
@@ -1204,6 +1226,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     val toastContext = LocalContext.current
     var confirmRemove by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
+    val mutedSet by repo.muted.collectAsState()
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
     LaunchedEffect(group == null) { if (group == null) onBack() }
@@ -1232,16 +1255,14 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(onClick = { showMembers = true }) {
-                Text("Members", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            TextButton(onClick = { confirmRemove = true }) {
-                Text(
-                    if (group != null && repo.isAdmin(group)) "Delete" else "Leave",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            ChatMenu(
+                muted = mutedSet.contains(chatId),
+                onMute = { repo.toggleMute(chatId) },
+                items = listOf(
+                    "Members" to { showMembers = true },
+                    (if (group != null && repo.isAdmin(group)) "Delete group" else "Leave group") to { confirmRemove = true },
+                ),
+            )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         LazyColumn(
@@ -1620,6 +1641,29 @@ private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
     )
 }
 
+/** Top-right of a chat: a mute toggle and a menu of the chat's other actions. */
+@Composable
+private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String, () -> Unit>>) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(if (muted) "Muted  ⋮" else "⋮", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text(if (muted) "Unmute notifications" else "Mute notifications") }, onClick = {
+                open = false
+                onMute()
+            })
+            items.forEach { (label, action) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = {
+                    open = false
+                    action()
+                })
+            }
+        }
+    }
+}
+
 private val reactionChoices = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 private val seenBlue = Color(0xFF34B7F1)
 
@@ -1860,10 +1904,11 @@ private val guideTopics = listOf(
             "Sent means it left your phone. Delivered means the other phone received it.",
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
+            "Mute a chat from the ⋮ menu at the top of it: messages still arrive and count as unread, but no notification pops up. Works for contacts and groups.",
             "Two grey ticks mean delivered. Blue ticks mean the other person has opened the chat and seen it.",
             "Press and hold a message: react with an emoji, copy, forward, edit, or delete.",
             "Edit and Delete for everyone work on your own messages for 24 hours. The other person needs the new version of the app and must be in range or reachable by relay. Delete for me only removes it on your phone.",
-            "Swipe a contact right to delete it. In a chat, tap Block at the top to stop someone messaging you. The chat stays, and Unblock (in the chat, or Me, menu, Blocked people) continues from where you left off.",
+            "Swipe a contact right to delete it. In a chat, the ⋮ menu has Block and Remove contact. Block stops someone messaging you. The chat stays, and Unblock (in the chat, or Me, menu, Blocked people) continues from where you left off.",
         ),
     ),
     GuideTopic(

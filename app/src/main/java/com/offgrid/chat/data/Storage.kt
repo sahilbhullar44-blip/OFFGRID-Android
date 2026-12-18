@@ -112,6 +112,14 @@ class Storage(private val dir: File) {
         JSONArray().also { arr -> map.forEach { (id, name) -> arr.put(JSONObject().put("id", id).put("name", name)) } }.toString(),
     )
 
+    /** Chats (contact id or g_<gid>) whose notifications are silenced. */
+    fun loadMuted(): Set<String> = parse("muted.json") { o -> o.getString("id") }.toSet()
+
+    fun saveMuted(ids: Set<String>) = write(
+        "muted.json",
+        JSONArray().also { arr -> ids.forEach { arr.put(JSONObject().put("id", it)) } }.toString(),
+    )
+
     fun loadMessages(): List<Msg> = parse("messages.json") { o ->
         Msg(
             o.getString("id"), o.getString("c"), o.getString("t"),
