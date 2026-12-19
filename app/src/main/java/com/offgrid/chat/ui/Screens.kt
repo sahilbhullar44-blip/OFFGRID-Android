@@ -1926,141 +1926,6 @@ private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
     }
 }
 
-/**
- * Shown while a file is waiting for the other phone or moving: a radar sweep, who it is with, and the percentage.
- * The transfer itself runs in the background; closing this with Cancel stops it.
- */
-@Composable
-private fun RadarDialog(name: String, sending: Boolean, state: String?, progress: Int?, onCancel: () -> Unit) {
-    val transition = rememberInfiniteTransition(label = "radar")
-    val sweep by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
-        label = "sweep",
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
-        label = "pulse",
-    )
-    val color = MaterialTheme.colorScheme.primary
-    val moving = progress != null && state != FileState.WAITING
-    Dialog(onDismissRequest = {}) {
-        Column(
-            Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Canvas(Modifier.size(200.dp)) {
-                val c = Offset(size.width / 2, size.height / 2)
-                val r = size.minDimension / 2
-                for (i in 1..3) {
-                    drawCircle(color.copy(alpha = 0.18f), radius = r * i / 3, center = c, style = Stroke(width = 2f))
-                }
-                drawCircle(color.copy(alpha = 0.25f * (1f - pulse)), radius = r * pulse, center = c)
-                val a = Math.toRadians(sweep.toDouble())
-                drawLine(
-                    color.copy(alpha = 0.8f),
-                    c,
-                    Offset(c.x + (r * Math.cos(a)).toFloat(), c.y + (r * Math.sin(a)).toFloat()),
-                    strokeWidth = 4f,
-                    cap = StrokeCap.Round,
-                )
-                drawCircle(color, radius = 14f, center = c)
-            }
-            Spacer(Modifier.height(16.dp))
-            Text(
-                when {
-                    moving && sending -> "Sending to $name"
-                    moving -> "Receiving from $name"
-                    sending -> "Looking for $name…"
-                    else -> "Connecting to $name…"
-                },
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                if (moving) "$progress%" else "Keep both phones close and this screen open",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-            )
-            Spacer(Modifier.height(12.dp))
-            TextButton(onClick = onCancel) { Text("Cancel") }
-        }
-    }
-}
-
-/** Top-right of a chat: a mute toggle and a menu of the chat's other actions. */
-@Composable
-private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String, () -> Unit>>) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { open = true }) {
-            Text(if (muted) "Muted  ⋮" else "⋮", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text(if (muted) "Unmute notifications" else "Mute notifications") }, onClick = {
-                open = false
-                onMute()
-            })
-            items.forEach { (label, action) ->
-                DropdownMenuItem(text = { Text(label) }, onClick = {
-                    open = false
-                    action()
-                })
-            }
-        }
-    }
-}
-
-private fun formatSize(bytes: Long): String = when {
-    bytes >= 1024L * 1024 * 1024 -> String.format("%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
-    bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
-    bytes >= 1024 -> (bytes / 1024).toString() + " KB"
-    else -> "$bytes B"
-}
-
-private fun openReceivedFile(context: android.content.Context, msg: Msg) {
-    val path = msg.fpath ?: return
-    val file = File(path)
-    if (!file.exists()) {
-        Toast.makeText(context, "The file is no longer on this phone.", Toast.LENGTH_SHORT).show()
-        return
-    }
-    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
-    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
-    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    try {
-        context.startActivity(Intent.createChooser(view, "Open with"))
-    } catch (_: Exception) {
-        Toast.makeText(context, "No app on this phone can open this file.", Toast.LENGTH_SHORT).show()
-    }
-}
-
-/** Wi-Fi/nearby permission that file transfer needs on Android 13+. Runs the action once it is granted. */
-@Composable
-private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
-    val context = LocalContext.current
-    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        val action = pending
-        pending = null
-        if (ok) action?.invoke() else Toast.makeText(context, "Allow nearby devices to send or receive files.", Toast.LENGTH_LONG).show()
-    }
-    return { action ->
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
-        ) {
-            pending = action
-            launcher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
-        } else {
-            action()
-        }
-    }
-}
-
 private val reactionChoices = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 private val seenBlue = Color(0xFF34B7F1)
 
@@ -2308,7 +2173,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "What OFFGRID is",
         listOf(
-            "OFFGRID sends short messages between phones over Bluetooth. No internet, SIM or Wi-Fi is needed.",
+            "OFFGRID sends messages between phones over Bluetooth, and files over Wi-Fi Direct. No internet or SIM is needed.",
             "Every phone that runs the app also passes messages on for others, so a message can hop across several phones to reach someone out of your direct range.",
             "Messages are end-to-end encrypted. Only you and the person you write to can read them.",
         ),
@@ -2326,7 +2191,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "Keep it running",
         listOf(
-            "Allow Nearby devices, Location and Notifications when asked.",
+            "Allow Nearby devices, Location and Notifications when asked. Sending files asks for Nearby devices once more.",
             "Keep Bluetooth on. A banner appears if it is off.",
             "Leave the OFFGRID notification alone. It keeps the app alive in the background so it can relay messages. Do not force stop the app.",
             "If your phone stops it in the background, open Settings, Battery, OFFGRID and allow background activity.",
@@ -2345,26 +2210,59 @@ private val guideTopics = listOf(
         "Chatting",
         listOf(
             "Open a contact and type. Messages are up to 160 bytes (about 160 English letters).",
-            "Sent means it left your phone. Delivered means the other phone received it.",
+            "One grey tick means sent. Two grey ticks mean delivered. Two blue ticks mean the other person opened the chat and saw it.",
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
+            "While someone is typing you see typing… under their name. In a group it shows who is typing, such as Amit and Riya are typing…. It only shows for people in range.",
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
-            "Mute a chat from the ⋮ menu at the top of it: messages still arrive and count as unread, but no notification pops up. Works for contacts and groups.",
-            "While someone is typing you see typing… under their name (in a group, who is typing). It only shows for people in range.",
-            "Send a file: tap the paperclip in a chat, pick the file. The other person taps Accept, and a radar screen shows both phones finding each other and the progress. Keep both phones close. The file moves directly between the two phones over Wi-Fi, encrypted, with no internet and no size limit. Files only work in one-to-one chats for now.",
-            "Two grey ticks mean delivered. Blue ticks mean the other person has opened the chat and seen it.",
-            "Press and hold a message: react with an emoji, copy, forward, edit, or delete.",
-            "Edit and Delete for everyone work on your own messages for 24 hours. The other person needs the new version of the app and must be in range or reachable by relay. Delete for me only removes it on your phone.",
-            "Swipe a contact right to delete it. In a chat, the ⋮ menu has Block and Remove contact. Block stops someone messaging you. The chat stays, and Unblock (in the chat, or Me, menu, Blocked people) continues from where you left off.",
+            "Swipe a contact right to delete the contact and the chat.",
+        ),
+    ),
+    GuideTopic(
+        "Message actions",
+        listOf(
+            "Press and hold a message to open its menu.",
+            "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",
+            "Copy: copies the text. Forward: sends a copy to another contact or group.",
+            "Edit: change your own message. Shows an edited tag. Works for 24 hours.",
+            "Delete for everyone: removes your own message for both of you and shows This message was deleted. Works for 24 hours.",
+            "Delete for me: removes a message only on your phone.",
+            "Edit and Delete for everyone need the other person to have the latest version of the app, and to be in range or reachable by relay.",
+        ),
+    ),
+    GuideTopic(
+        "Send files",
+        listOf(
+            "In a one-to-one chat tap the paperclip, pick a photo, video, PDF or any file. There is no size limit.",
+            "The first time, allow the nearby permissions. Turn on Wi-Fi and Bluetooth (and Location on older phones). Wi-Fi does not need to be connected to a network. If something is off, the app tells you and opens the right settings page.",
+            "The other person sees the file in the chat and taps Accept. A radar screen then shows both phones finding each other, and the percentage.",
+            "Keep both phones close (a few metres) and the app open until it finishes. Cancel stops it.",
+            "The file goes straight between the two phones over Wi-Fi Direct, encrypted, with no internet. Bluetooth is only used to find each other.",
+            "When it is done, the receiver taps Open. A received file is kept inside the app. Delete for me removes it.",
+            "You need enough free space: the sender needs room for a temporary encrypted copy, the receiver for two copies while it unpacks.",
+            "Files work in one-to-one chats only for now, and only with contacts. A transfer fails if the phones move apart or the app is closed. Just send it again.",
+            "Needs Google Play services on both phones.",
+        ),
+    ),
+    GuideTopic(
+        "Mute and Block",
+        listOf(
+            "In any chat, tap the ⋮ at the top. Mute notifications keeps messages coming but stops the pop-ups. Unmute from the same menu. Works for contacts and groups.",
+            "Block (contacts): their messages are ignored and not saved, and you cannot message them. The chat stays, and Unblock (in the chat, or Me, menu, Blocked people) continues from where you left off.",
+            "Remove contact: deletes the contact and the chat from your phone.",
+            "If someone blocked you, your messages to them show as sent but never arrive, and you cannot add them to a group.",
         ),
     ),
     GuideTopic(
         "Groups",
         listOf(
             "Chats, then Group. Name it and pick 2 to 5 contacts (up to 6 people with you). Each person must have you as a contact.",
-            "Whoever creates the group is its admin. The admin opens Members to add or remove people.",
-            "Others see Members too but cannot change it. Anyone can Leave. When the admin deletes the group, it ends for everyone.",
-            "Delivered in a group means at least one member received it.",
+            "Whoever creates the group is its admin. The admin opens Members (⋮ menu) to add or remove people.",
+            "Others see Members too but cannot change it. Anyone can Leave group. When the admin deletes the group, it ends for everyone.",
+            "Grey lines in the chat tell what happened: Amit left, You added Riya, Riya was added, Amit is no longer in the group.",
+            "In a group, a name appears above each incoming message. Delivered means at least one member received it. Blue ticks mean at least one member saw it.",
+            "React, edit, delete and forward work in groups too.",
             "If someone has blocked you, you cannot add them to a group: you get a message saying they cannot be added, and they are taken off the list.",
+            "Files cannot be sent to a group yet.",
         ),
     ),
     GuideTopic(
@@ -2389,7 +2287,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "Good to know",
         listOf(
-            "Bluetooth reaches about 10 to 30 metres between phones. More phones around means a longer reach.",
+            "Bluetooth reaches about 10 to 30 metres between phones. More phones around means a longer reach. File transfer needs the two phones close together.",
             "Names are chosen by each person. If it matters, compare the short code under the name.",
             "Blocked people are ignored silently. Their messages are not saved while blocked.",
             "Only the Instagram support link needs the internet.",
