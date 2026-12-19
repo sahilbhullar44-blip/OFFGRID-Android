@@ -1832,6 +1832,213 @@ private fun openReceivedFile(context: android.content.Context, msg: Msg) {
     }
 }
 
+/**
+ * Everything file transfer needs, checked just before it starts: the runtime permissions for this Android version,
+ * then Wi-Fi, Bluetooth and (on older Android) Location switched on. Runs the action once all is ready; otherwise asks
+ * and, for switches, offers a button that opens the right settings page.
+ */
+@Composable
+private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var switchesOff by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    fun missingPermissions(): List<String> {
+        val needed = ArrayList<String>()
+        needed += Manifest.permission.ACCESS_FINE_LOCATION
+        if (Build.VERSION.SDK_INT >= 31) {
+            needed += Manifest.permission.BLUETOOTH_SCAN
+            needed += Manifest.permission.BLUETOOTH_ADVERTISE
+            needed += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        if (Build.VERSION.SDK_INT >= 33) needed += Manifest.permission.NEARBY_WIFI_DEVICES
+        return needed.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+    }
+
+    fun offSwitches(): List<String> {
+        val off = ArrayList<String>()
+        val wifi = context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        if (wifi != null && !wifi.isWifiEnabled) off += "Wi-Fi"
+        val bt = (context.getSystemService(android.content.Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        if (bt != null && !bt.isEnabled) off += "Bluetooth"
+        if (Build.VERSION.SDK_INT < 33) {
+            val loc = context.getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
+            if (loc != null && !androidx.core.location.LocationManagerCompat.isLocationEnabled(loc)) off += "Location"
+        }
+        return off
+    }
+
+    fun proceed() {
+        val off = offSwitches()
+        if (off.isEmpty()) {
+            val action = pending
+            pending = null
+            action?.invoke()
+        } else {
+            switchesOff = off
+        }
+    }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (missingPermissions().isEmpty()) {
+            proceed()
+        } else {
+            pending = null
+            Toast.makeText(context, "Allow the nearby permissions to send or receive files.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    if (switchesOff.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = {
+                switchesOff = emptyList()
+                pending = null
+            },
+            title = { Text("Turn on " + switchesOff.joinToString(" and ")) },
+            text = { Text("File transfer needs these on. Turn them on, then try again. Wi-Fi does not need to be connected to a network.") },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    switchesOff.forEach { item ->
+                        TextButton(onClick = {
+                            val action = when (item) {
+                                "Wi-Fi" -> android.provider.Settings.ACTION_WIFI_SETTINGS
+                                "Bluetooth" -> android.provider.Settings.ACTION_BLUETOOTH_SETTINGS
+                                else -> android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS
+                            }
+                            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }) { Text("Open $item settings") }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    switchesOff = emptyList()
+                    pending = null
+                }) { Text("Close") }
+            },
+        )
+    }
+
+    return { action ->
+        pending = action
+        val missing = missingPermissions()
+        if (missing.isEmpty()) proceed() else launcher.launch(missing.toTypedArray())
+    }
+}
+
+/**
+ * Shown while a file is waiting for the other phone or moving: a radar sweep, who it is with, and the percentage.
+ * The transfer itself runs in the background; closing this with Cancel stops it.
+ */
+@Composable
+private fun RadarDialog(name: String, sending: Boolean, state: String?, progress: Int?, onCancel: () -> Unit) {
+    val transition = rememberInfiniteTransition(label = "radar")
+    val sweep by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
+        label = "sweep",
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
+        label = "pulse",
+    )
+    val color = MaterialTheme.colorScheme.primary
+    val moving = progress != null && state != FileState.WAITING
+    Dialog(onDismissRequest = {}) {
+        Column(
+            Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Canvas(Modifier.size(200.dp)) {
+                val c = Offset(size.width / 2, size.height / 2)
+                val r = size.minDimension / 2
+                for (i in 1..3) {
+                    drawCircle(color.copy(alpha = 0.18f), radius = r * i / 3, center = c, style = Stroke(width = 2f))
+                }
+                drawCircle(color.copy(alpha = 0.25f * (1f - pulse)), radius = r * pulse, center = c)
+                val a = Math.toRadians(sweep.toDouble())
+                drawLine(
+                    color.copy(alpha = 0.8f),
+                    c,
+                    Offset(c.x + (r * Math.cos(a)).toFloat(), c.y + (r * Math.sin(a)).toFloat()),
+                    strokeWidth = 4f,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(color, radius = 14f, center = c)
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                when {
+                    moving && sending -> "Sending to $name"
+                    moving -> "Receiving from $name"
+                    sending -> "Looking for $name…"
+                    else -> "Connecting to $name…"
+                },
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (moving) "$progress%" else "Keep both phones close and this screen open",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+    }
+}
+
+/** Top-right of a chat: a mute toggle and a menu of the chat's other actions. */
+@Composable
+private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String, () -> Unit>>) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(if (muted) "Muted  ⋮" else "⋮", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text(if (muted) "Unmute notifications" else "Mute notifications") }, onClick = {
+                open = false
+                onMute()
+            })
+            items.forEach { (label, action) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = {
+                    open = false
+                    action()
+                })
+            }
+        }
+    }
+}
+
+private fun formatSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> String.format("%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
+    bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
+    bytes >= 1024 -> (bytes / 1024).toString() + " KB"
+    else -> "$bytes B"
+}
+
+private fun openReceivedFile(context: android.content.Context, msg: Msg) {
+    val path = msg.fpath ?: return
+    val file = File(path)
+    if (!file.exists()) {
+        Toast.makeText(context, "The file is no longer on this phone.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(Intent.createChooser(view, "Open with"))
+    } catch (_: Exception) {
+        Toast.makeText(context, "No app on this phone can open this file.", Toast.LENGTH_SHORT).show()
+    }
+}
+
 /** Wi-Fi/nearby permission that file transfer needs on Android 13+. Runs the action once it is granted. */
 @Composable
 private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
