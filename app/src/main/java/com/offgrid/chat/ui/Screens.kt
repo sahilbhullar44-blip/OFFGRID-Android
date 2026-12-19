@@ -77,6 +77,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -1208,6 +1216,18 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
         }
     }
 
+    messages.lastOrNull { FileState.inFlight(it.fstate) }?.let { active ->
+        val fid = active.fid
+        if (fid != null) {
+            RadarDialog(
+                name = contact?.name.orEmpty(),
+                sending = active.outgoing,
+                state = active.fstate,
+                progress = fileProgress[fid],
+                onCancel = { repo.cancelFile(fid) },
+            )
+        }
+    }
     selected?.let { m ->
         MessageActionsDialog(
             repo, contactId, m,
@@ -1699,6 +1719,72 @@ private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
     )
 }
 
+/**
+ * Shown while a file is waiting for the other phone or moving: a radar sweep, who it is with, and the percentage.
+ * The transfer itself runs in the background; closing this with Cancel stops it.
+ */
+@Composable
+private fun RadarDialog(name: String, sending: Boolean, state: String?, progress: Int?, onCancel: () -> Unit) {
+    val transition = rememberInfiniteTransition(label = "radar")
+    val sweep by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
+        label = "sweep",
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
+        label = "pulse",
+    )
+    val color = MaterialTheme.colorScheme.primary
+    val moving = progress != null && state != FileState.WAITING
+    Dialog(onDismissRequest = {}) {
+        Column(
+            Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Canvas(Modifier.size(200.dp)) {
+                val c = Offset(size.width / 2, size.height / 2)
+                val r = size.minDimension / 2
+                for (i in 1..3) {
+                    drawCircle(color.copy(alpha = 0.18f), radius = r * i / 3, center = c, style = Stroke(width = 2f))
+                }
+                drawCircle(color.copy(alpha = 0.25f * (1f - pulse)), radius = r * pulse, center = c)
+                val a = Math.toRadians(sweep.toDouble())
+                drawLine(
+                    color.copy(alpha = 0.8f),
+                    c,
+                    Offset(c.x + (r * Math.cos(a)).toFloat(), c.y + (r * Math.sin(a)).toFloat()),
+                    strokeWidth = 4f,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(color, radius = 14f, center = c)
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                when {
+                    moving && sending -> "Sending to $name"
+                    moving -> "Receiving from $name"
+                    sending -> "Looking for $name…"
+                    else -> "Connecting to $name…"
+                },
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (moving) "$progress%" else "Keep both phones close and this screen open",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+    }
+}
+
 /** Top-right of a chat: a mute toggle and a menu of the chat's other actions. */
 @Composable
 private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String, () -> Unit>>) {
@@ -2057,7 +2143,7 @@ private val guideTopics = listOf(
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
             "Mute a chat from the ⋮ menu at the top of it: messages still arrive and count as unread, but no notification pops up. Works for contacts and groups.",
             "While someone is typing you see typing… under their name (in a group, who is typing). It only shows for people in range.",
-            "Send a file: tap the paperclip in a chat, pick the file. Up to 15 MB goes inside the chat: the other person taps Accept and keeps their phone close to yours. It moves directly between the two phones, encrypted, with no internet. Files only work in one-to-one chats for now. Bigger files open your phone's own Quick Share / Nearby Share, which has no size limit but is outside the chat.",
+            "Send a file: tap the paperclip in a chat, pick the file. The other person taps Accept, and a radar screen shows both phones finding each other and the progress. Keep both phones close. The file moves directly between the two phones over Wi-Fi, encrypted, with no internet and no size limit. Files only work in one-to-one chats for now.",
             "Two grey ticks mean delivered. Blue ticks mean the other person has opened the chat and seen it.",
             "Press and hold a message: react with an emoji, copy, forward, edit, or delete.",
             "Edit and Delete for everyone work on your own messages for 24 hours. The other person needs the new version of the app and must be in range or reachable by relay. Delete for me only removes it on your phone.",
