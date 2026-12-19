@@ -708,6 +708,28 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         _fileInfo.update { it + (fid to text) }
     }
 
+    /** True when the permissions and the Wi-Fi/Bluetooth/Location switches file transfer needs are all in place. */
+    private fun canReceiveFilesNow(): Boolean {
+        val needed = ArrayList<String>()
+        needed += Manifest.permission.ACCESS_FINE_LOCATION
+        if (Build.VERSION.SDK_INT >= 31) {
+            needed += Manifest.permission.BLUETOOTH_SCAN
+            needed += Manifest.permission.BLUETOOTH_ADVERTISE
+            needed += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        if (Build.VERSION.SDK_INT >= 33) needed += Manifest.permission.NEARBY_WIFI_DEVICES
+        if (needed.any { ContextCompat.checkSelfPermission(app, it) != PackageManager.PERMISSION_GRANTED }) return false
+        val wifi = app.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        if (wifi != null && !wifi.isWifiEnabled) return false
+        val bt = (app.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
+        if (bt != null && !bt.isEnabled) return false
+        if (Build.VERSION.SDK_INT < 33) {
+            val loc = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (loc != null && !androidx.core.location.LocationManagerCompat.isLocationEnabled(loc)) return false
+        }
+        return true
+    }
+
     /** Engine thread. */
     private fun startGroupOffers(group: Group, fid: ByteArray, fidHex: String, size: Long, key: ByteArray, name: String) {
         val members = group.members.filter { !_blocked.value.containsKey(it.idHex) }
@@ -1372,6 +1394,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                     ),
                 )
                 notifyConversation(group.chatId, group.name, group = true)
+                // The sender already chose to share it with the whole group: take it without asking, if this phone is ready.
+                if (canReceiveFilesNow()) handler.post { answerFile(fidHex, true) }
                 true
             }
             is Envelope.FileReply -> {

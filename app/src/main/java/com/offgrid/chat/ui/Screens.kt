@@ -2378,7 +2378,7 @@ private val guideTopics = listOf(
             "In a group, a name appears above each incoming message. Delivered means at least one member received it. Blue ticks mean at least one member saw it.",
             "React, edit, delete and forward work in groups too.",
             "If someone has blocked you, you cannot add them to a group: you get a message saying they cannot be added, and they are taken off the list.",
-            "Send a file to a group with the paperclip too. Every member taps Accept on their own phone and gets it directly from you, so keep them close. The status shows how many received it. Cancel stops it for everyone still waiting.",
+            "Send a file to a group with the paperclip too. It reaches every member by itself, straight from your phone, so keep them close. A member whose Wi-Fi, Bluetooth or permissions are off sees an Accept button instead. The status shows how many received it. Cancel stops it for everyone still waiting.",
         ),
     ),
     GuideTopic(
