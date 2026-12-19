@@ -373,7 +373,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val removed = group.members.firstOrNull { it.idHex == memberId } ?: return "Not in the group."
         if (group.members.size <= 1) return "A group needs at least two people. Delete it instead."
         val updated = Group(group.idHex, group.name, group.members.filter { it.idHex != memberId }, group.adminId)
-        systemNote(chatId, "You removed ${nameOf(memberId)}")
+        systemNote(chatId, "You removed ${mention(memberId)}")
         _groups.update { list -> list.map { if (it.idHex == group.idHex) updated else it } }
         scheduleSave(saveGroups)
         handler.post {
@@ -384,6 +384,15 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Writes a centered line into a group chat, such as "Amit left". */
+    /** A person inside a grey note. Turned into their name when shown, so it fills in once their name arrives. */
+    private fun mention(idHex: String) = "\u0001$idHex\u0002"
+
+    /** Replaces the people markers in a grey note with names. */
+    fun resolveMentions(text: String): String {
+        if (!text.contains('\u0001')) return text
+        return Regex("\u0001([0-9a-f]+)\u0002").replace(text) { nameOf(it.groupValues[1]) }
+    }
+
     private fun systemNote(chatId: String, text: String) {
         addMessage(
             Msg("sys" + Hex.encode(Crypto.randomBytes(8)), chatId, text, outgoing = false, ts = System.currentTimeMillis(), delivered = true, system = true),
@@ -1483,10 +1492,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                     members.add(GroupMember(id, key))
                 }
                 for (gone in group.members.filter { old -> members.none { it.idHex == old.idHex } }) {
-                    systemNote(group.chatId, "${nameOf(gone.idHex)} is no longer in the group")
+                    systemNote(group.chatId, "${mention(gone.idHex)} is no longer in the group")
                 }
                 for (new in members.filter { m -> group.members.none { it.idHex == m.idHex } }) {
-                    systemNote(group.chatId, "${nameOf(new.idHex)} was added")
+                    systemNote(group.chatId, "${mention(new.idHex)} was added")
                 }
                 val changed = Group(gid, group.name, members, group.adminId)
                 _groups.update { list -> list.map { if (it.idHex == gid) changed else it } }

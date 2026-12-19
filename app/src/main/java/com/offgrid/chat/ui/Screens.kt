@@ -1284,6 +1284,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
 @Composable
 private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit) {
     val groups by repo.groups.collectAsState()
+    val knownAll by repo.knownNames.collectAsState()
     val all by repo.messages.collectAsState()
     val contacts by repo.contacts.collectAsState()
     val group = groups.firstOrNull { it.chatId == chatId }
@@ -1368,7 +1369,9 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages.asReversed(), key = { it.id }) {
+            items(messages.asReversed(), key = { it.id }) { raw ->
+                knownAll.size // names that arrive later redraw the notes and sender names
+                val it = if (raw.system) raw.copy(text = repo.resolveMentions(raw.text)) else raw
                 Bubble(
                     it,
                     senderName = repo.nameOf(it.senderId),
@@ -2382,7 +2385,7 @@ private val guideTopics = listOf(
             "Chats, then Group. Name it and pick 2 to 5 contacts (up to 6 people with you). Each person must have you as a contact.",
             "Whoever creates the group is its admin. The admin opens Members (⋮ menu) to add or remove people.",
             "Everyone in the group can open Members (tap the group name at the top) and see each person by name. Next to anyone who is not your contact there is Add contact, so you can chat with them one-to-one. Only the admin can add or remove people. Anyone can Leave group. When the admin deletes the group, it ends for everyone.",
-            "Names come from the members themselves, shared inside the group. A person whose phone has not synced with yours yet shows as Member and a short code until their name arrives.",
+            "Names come from the members themselves, shared inside the group. A person whose phone has not synced with yours yet shows as Member and a short code until their name arrives. Names in the grey lines (Riya was added) and above messages fill in by themselves when it does.",
             "Grey lines in the chat tell what happened: Amit left, You added Riya, Riya was added, Amit is no longer in the group.",
             "In a group, a name appears above each incoming message. Delivered means at least one member received it. Blue ticks mean at least one member saw it.",
             "React, edit, delete and forward work in groups too. Files too: tap the paperclip, and every member receives it by itself.",
