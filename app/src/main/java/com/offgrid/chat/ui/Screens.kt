@@ -814,7 +814,20 @@ private fun ChatsScreen(
     }
 
     optionsFor?.let { (id, title) -> ChatOptionsDialog(repo, id, title) { optionsFor = null } }
-    if (newList) NewListDialog(onCreate = { repo.createList(it) }, onDismiss = { newList = false })
+    if (newList) {
+        val choices = (groups.map { it.chatId to it.name } + contacts.map { it.idHex to it.name }).sortedBy { it.second.lowercase() }
+        NewListDialog(
+            choices = choices,
+            onCreate = { n, ids ->
+                repo.createList(n) ?: run {
+                    val clean = n.filter { !it.isISOControl() }.trim()
+                    ids.forEach { repo.toggleInList(clean, it) }
+                    null
+                }
+            },
+            onDismiss = { newList = false },
+        )
+    }
     deleteList?.let { name ->
         AlertDialog(
             onDismissRequest = { deleteList = null },
@@ -1087,14 +1100,16 @@ private fun ContactRow(
         Spacer(Modifier.size(12.dp))
         Column(Modifier.height(44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.SpaceBetween) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (muted) MutedIcon(Modifier.padding(end = 6.dp))
                 Text(
                     if (last != null) formatTime(last.ts) else "",
                     fontSize = 12.sp,
                     color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (unread > 0) UnreadBadge(unread) else Spacer(Modifier.size(22.dp))
+            Row(Modifier.height(22.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (muted) MutedIcon(Modifier.padding(end = if (unread > 0) 6.dp else 0.dp))
+                if (unread > 0) UnreadBadge(unread)
+            }
         }
     }
 }
@@ -2015,11 +2030,15 @@ private fun RadarDialog(
 }
 
 /** Top-right of a chat: a mute toggle and a menu of the chat's other actions. */
-/** Asks for a list name. [onCreate] returns an error text, or null when the list was made. */
+/**
+ * Asks for a list name and, under it, which chats to put in the list ([choices] are chat id to name; empty hides the part).
+ * [onCreate] returns an error text, or null when the list was made.
+ */
 @Composable
-private fun NewListDialog(onCreate: (String) -> String?, onDismiss: () -> Unit) {
+private fun NewListDialog(choices: List<Pair<String, String>> = emptyList(), onCreate: (String, Set<String>) -> String?, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var picked by remember { mutableStateOf(setOf<String>()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New list") },
@@ -2034,11 +2053,31 @@ private fun NewListDialog(onCreate: (String) -> String?, onDismiss: () -> Unit) 
                     shape = RoundedCornerShape(12.dp),
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+                if (choices.isNotEmpty()) {
+                    Text(
+                        if (picked.isEmpty()) "Add contacts" else "Add contacts · ${picked.size} chosen",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                    )
+                    Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                        choices.forEach { (id, label) ->
+                            val on = id in picked
+                            Row(
+                                Modifier.fillMaxWidth().clickable { picked = if (on) picked - id else picked + id },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = on, onCheckedChange = { picked = if (on) picked - id else picked + id })
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val result = onCreate(name)
+                val result = onCreate(name, picked)
                 if (result == null) onDismiss() else error = result
             }) { Text("Create") }
         },
@@ -2078,7 +2117,7 @@ private fun ChatOptionsDialog(repo: Repository, chatId: String, title: String, o
     )
     if (newList) {
         NewListDialog(
-            onCreate = { n -> repo.createList(n) ?: run { repo.toggleInList(n.trim(), chatId); null } },
+            onCreate = { n, _ -> repo.createList(n) ?: run { repo.toggleInList(n.filter { !it.isISOControl() }.trim(), chatId); null } },
             onDismiss = { newList = false },
         )
     }
@@ -2565,7 +2604,7 @@ private val guideTopics = listOf(
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "While someone is typing you see typing… under their name. In a group it shows who is typing, such as Amit and Riya are typing…. It only shows for people in range.",
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
-            "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. A short message tells you which one happened, and a muted chat shows a small grey crossed bell next to its time. Works for contacts and groups.",
+            "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. A short message tells you which one happened, and a muted chat shows a small grey crossed bell under its time. Works for contacts and groups.",
         ),
     ),
     GuideTopic(
@@ -2575,7 +2614,7 @@ private val guideTopics = listOf(
             "Under it are filters: All, Unread (with how many chats have unread messages), Groups and Favorites. Tap one to show only those chats.",
             "Favorite: press and hold a chat in the list, then tick Favorite. A star appears next to its name. You can also do this inside a chat from the ⋮ menu, Favorite and lists.",
             "At the top right, + adds a contact (scan a QR or paste a code).",
-            "Your own lists: tap + New list at the end of the filters, give it a name such as Family or Work (up to 10 lists), then press and hold a chat and tick the list. A chat can be in many lists. Each list becomes a filter.",
+            "Your own lists: tap + New list at the end of the filters, give it a name, and under the name tick the contacts and groups to put in it right away such as Family or Work (up to 10 lists), then press and hold a chat and tick the list. A chat can be in many lists. Each list becomes a filter.",
             "The list is sorted by the latest message, so the chat that moved last is on top, whether it is a person or a group. It stays quick with hundreds of contacts, and search or a filter finds anyone fast.",
             "To delete a list, press and hold its filter. Only the list goes, the chats stay.",
             "The press and hold menu also has Mute notifications.",
