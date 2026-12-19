@@ -745,25 +745,33 @@ private fun ChatsScreen(
                 val group = entry.group
                 val contact = entry.contact
                 if (group != null) {
-                SwipeToDeleteRow(onDelete = { deleteGroup = group }, muted = group.chatId in mutedChats, onMute = { repo.toggleMute(group.chatId) }) {
+                SwipeToDeleteRow(onDelete = { deleteGroup = group }, muted = group.chatId in mutedChats, onMute = {
+                    Toast.makeText(context, if (group.chatId in mutedChats) "Unmuted ${group.name}" else "Muted ${group.name}", Toast.LENGTH_SHORT).show()
+                    repo.toggleMute(group.chatId)
+                }) {
                     ContactRow(
                         Contact(group.chatId, group.name, ByteArray(0)),
                         messages[group.chatId]?.lastOrNull(),
                         codeHint = "Group · ${group.members.size + 1} people",
                         unread = unreadCount(messages[group.chatId], readTimes[group.chatId] ?: 0L),
                         favorite = group.chatId in favorites,
+                        muted = group.chatId in mutedChats,
                         onLongClick = { optionsFor = group.chatId to group.name },
                     ) { onOpenGroup(group.chatId) }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
                 } else if (contact != null) {
-                SwipeToDeleteRow(onDelete = { deleteTarget = contact }, muted = contact.idHex in mutedChats, onMute = { repo.toggleMute(contact.idHex) }) {
+                SwipeToDeleteRow(onDelete = { deleteTarget = contact }, muted = contact.idHex in mutedChats, onMute = {
+                    Toast.makeText(context, if (contact.idHex in mutedChats) "Unmuted ${contact.name}" else "Muted ${contact.name}", Toast.LENGTH_SHORT).show()
+                    repo.toggleMute(contact.idHex)
+                }) {
                     ContactRow(
                         contact,
                         messages[contact.idHex]?.lastOrNull(),
                         codeHint = if (contact.name in duplicateNames) contact.idHex.take(8) else null,
                         unread = unreadCount(messages[contact.idHex], readTimes[contact.idHex] ?: 0L),
                         favorite = contact.idHex in favorites,
+                        muted = contact.idHex in mutedChats,
                         onLongClick = { optionsFor = contact.idHex to contact.name },
                     ) { onOpen(contact.idHex) }
                 }
@@ -1052,6 +1060,7 @@ private fun ContactRow(
     codeHint: String? = null,
     unread: Int = 0,
     favorite: Boolean = false,
+    muted: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -1075,11 +1084,14 @@ private fun ContactRow(
         }
         Spacer(Modifier.size(12.dp))
         Column(Modifier.height(44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                if (last != null) formatTime(last.ts) else "",
-                fontSize = 12.sp,
-                color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (muted) Text("\uD83D\uDD15", fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp)) // muted bell
+                Text(
+                    if (last != null) formatTime(last.ts) else "",
+                    fontSize = 12.sp,
+                    color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (unread > 0) UnreadBadge(unread) else Spacer(Modifier.size(22.dp))
         }
     }
@@ -2528,7 +2540,7 @@ private val guideTopics = listOf(
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "While someone is typing you see typing… under their name. In a group it shows who is typing, such as Amit and Riya are typing…. It only shows for people in range.",
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
-            "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. Works for contacts and groups.",
+            "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. A short message tells you which one happened, and a muted chat shows a crossed bell next to its time. Works for contacts and groups.",
         ),
     ),
     GuideTopic(
