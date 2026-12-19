@@ -2521,6 +2521,17 @@ private val guideTopics = listOf(
         ),
     ),
     GuideTopic(
+        "Search, filters and lists",
+        listOf(
+            "On the Chats tab, type in the Search chats box to find a contact, a group or a word from the last message. Clear empties it.",
+            "Under it are filters: All, Unread (with how many chats have unread messages), Groups and Favorites. Tap one to show only those chats.",
+            "Favorite: press and hold a chat in the list, then tick Favorite. A star appears next to its name. You can also do this inside a chat from the ⋮ menu, Favorite and lists.",
+            "Your own lists: tap + New list, give it a name such as Family or Work (up to 10 lists), then press and hold a chat and tick the list. A chat can be in many lists. Each list becomes a filter.",
+            "To delete a list, press and hold its filter. Only the list goes, the chats stay.",
+            "The press and hold menu also has Mute notifications.",
+        ),
+    ),
+    GuideTopic(
         "Message actions",
         listOf(
             "Press and hold a message to open its menu.",
