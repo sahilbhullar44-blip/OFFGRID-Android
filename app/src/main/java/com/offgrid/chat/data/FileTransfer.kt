@@ -31,8 +31,11 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         /** The sender's file was fully delivered. */
         fun onSent(fileId: String)
 
-        /** The receiver got all the (still encrypted) bytes. */
-        fun onReceived(fileId: String, sealed: ByteArray)
+        /** The receiver got all the bytes; [encrypted] is a temporary file the caller must delete. */
+        fun onReceived(fileId: String, encrypted: File)
+
+        /** 0..100 while bytes are moving. */
+        fun onProgress(fileId: String, percent: Int)
 
         fun onFailed(fileId: String)
     }
@@ -47,7 +50,24 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         main.postDelayed(timeout, TIMEOUT_MS)
     }
 
+    /** Bytes are still moving: start the quiet-time clock again. */
+    private fun touch(fileId: String, update: PayloadTransferUpdate) {
+        if (!active.containsKey(fileId)) return
+        active.remove(fileId)?.let { main.removeCallbacks(it) }
+        arm(fileId)
+        if (update.totalBytes > 0) {
+            val percent = (update.bytesTransferred * 100 / update.totalBytes).toInt().coerceIn(0, 100)
+            if (percent != lastPercent[fileId]) {
+                lastPercent[fileId] = percent
+                listener.onProgress(fileId, percent)
+            }
+        }
+    }
+
+    private val lastPercent = HashMap<String, Int>()
+
     private fun finish(fileId: String): Boolean {
+        lastPercent.remove(fileId)
         val t = active.remove(fileId) ?: return false
         main.removeCallbacks(t)
         return true
@@ -84,6 +104,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                                 listener.onSent(fileId)
                             }
                             PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> fail(fileId)
+                            PayloadTransferUpdate.Status.IN_PROGRESS -> touch(fileId, update)
                             else -> Unit
                         }
                     }
@@ -124,19 +145,13 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                         if (update.payloadId != payloadId) return
                         when (update.status) {
                             PayloadTransferUpdate.Status.SUCCESS -> {
-                                val bytes = try {
-                                    val uri = payload?.asFile()?.asUri()
-                                    uri?.let { app.contentResolver.openInputStream(it)?.use { s -> s.readBytes() } }
-                                } catch (_: Exception) {
-                                    null
-                                }
-                                if (bytes != null && finish(fileId)) {
+                                val received = payload
+                                if (finish(fileId)) {
                                     stopAll()
-                                    listener.onReceived(fileId, bytes)
-                                } else {
-                                    fail(fileId)
+                                    copyReceived(fileId, received)
                                 }
                             }
+                            PayloadTransferUpdate.Status.IN_PROGRESS -> touch(fileId, update)
                             PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> fail(fileId)
                             else -> Unit
                         }
@@ -163,10 +178,40 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         client.startDiscovery(SERVICE_ID, discovery, options).addOnFailureListener { fail(fileId) }
     }
 
+    /** Copies what Nearby saved into our own temporary file, off the main thread, and tells the listener. */
+    private fun copyReceived(fileId: String, payload: Payload?) {
+        Thread {
+            val target = File(app.cacheDir, "in_$fileId.enc")
+            var ok = false
+            try {
+                val uri = payload?.asFile()?.asUri()
+                if (uri != null) {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                        ok = true
+                    }
+                    try {
+                        payload.asFile()?.asJavaFile()?.delete()
+                        app.contentResolver.delete(uri, null, null)
+                    } catch (_: Exception) {
+                    }
+                }
+            } catch (_: Exception) {
+                ok = false
+            }
+            main.post {
+                if (ok) listener.onReceived(fileId, target) else {
+                    target.delete()
+                    listener.onFailed(fileId)
+                }
+            }
+        }.start()
+    }
+
     fun cancel(fileId: String) = fail(fileId)
 
     companion object {
         const val SERVICE_ID = "com.offgrid.chat.files"
-        const val TIMEOUT_MS = 120_000L
+        const val TIMEOUT_MS = 90_000L // with no bytes moving
     }
 }

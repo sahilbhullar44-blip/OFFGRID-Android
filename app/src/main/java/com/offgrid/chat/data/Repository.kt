@@ -347,6 +347,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val contact = _contacts.value.firstOrNull { it.idHex == contactId } ?: return "That contact no longer exists."
         val added = GroupMember(contact.idHex, contact.pub)
         val updated = Group(group.idHex, group.name, group.members + added, group.adminId)
+        systemNote(chatId, "You added ${contact.name}")
         _groups.update { list -> list.map { if (it.idHex == group.idHex) updated else it } }
         scheduleSave(saveGroups)
         handler.post {
@@ -363,6 +364,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val removed = group.members.firstOrNull { it.idHex == memberId } ?: return "Not in the group."
         if (group.members.size <= 1) return "A group needs at least two people. Delete it instead."
         val updated = Group(group.idHex, group.name, group.members.filter { it.idHex != memberId }, group.adminId)
+        systemNote(chatId, "You removed ${nameOf(memberId)}")
         _groups.update { list -> list.map { if (it.idHex == group.idHex) updated else it } }
         scheduleSave(saveGroups)
         handler.post {
@@ -372,11 +374,18 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         return null
     }
 
-    /** Engine thread. Tells every member (except [except]) who is in the group now. */
+    /** Writes a centered line into a group chat, such as "Amit left". */
+    private fun systemNote(chatId: String, text: String) {
+        addMessage(
+            Msg("sys" + Hex.encode(Crypto.randomBytes(8)), chatId, text, outgoing = false, ts = System.currentTimeMillis(), delivered = true, system = true),
+        )
+    }
+
     /** Admin only: a member left or could not be added. Drops them from the group and tells the others. */
-    private fun memberGone(gid: String, memberId: String) {
+    private fun memberGone(gid: String, memberId: String, note: String? = null) {
         val group = _groups.value.firstOrNull { it.idHex == gid } ?: return
         if (!isAdmin(group) || group.members.none { it.idHex == memberId }) return
+        if (note != null) systemNote(group.chatId, note.replace("%n", nameOf(memberId)))
         val updated = Group(gid, group.name, group.members.filter { it.idHex != memberId }, group.adminId)
         if (updated.members.isEmpty()) {
             removeGroup(group.chatId) // everyone else left
@@ -458,22 +467,36 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val fileTransfer = FileTransfer(app, object : FileTransfer.Listener {
         override fun onSent(fileId: String) {
             handler.post {
+                clearProgress(fileId)
                 setFileState(fileId, FileState.DONE)
                 outFile(fileId).delete()
             }
         }
 
-        override fun onReceived(fileId: String, sealed: ByteArray) {
-            handler.post { finishReceive(fileId, sealed) }
+        override fun onReceived(fileId: String, encrypted: File) {
+            handler.post { finishReceive(fileId, encrypted) }
+        }
+
+        override fun onProgress(fileId: String, percent: Int) {
+            _fileProgress.update { it + (fileId to percent) }
         }
 
         override fun onFailed(fileId: String) {
             handler.post {
+                clearProgress(fileId)
                 setFileState(fileId, FileState.FAILED)
                 outFile(fileId).delete()
             }
         }
     })
+
+    private val _fileProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** File id to percent done, for transfers that are moving right now. */
+    val fileProgress: StateFlow<Map<String, Int>> = _fileProgress.asStateFlow()
+
+    private fun clearProgress(fid: String) {
+        _fileProgress.update { it - fid }
+    }
 
     /** The encrypted copy of a file we are sending, kept until it is delivered or the offer ends. */
     private fun outFile(fid: String) = File(app.cacheDir, "out_$fid.enc")
@@ -496,6 +519,30 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         router.sendEphemeral(buildDm(GroupMember(contact.idHex, contact.pub), plain, System.currentTimeMillis(), ttl = 1))
     }
 
+    /** Reads up to [n] bytes; returns null at the end of the stream. */
+    private fun readChunk(input: java.io.InputStream, n: Int): ByteArray? {
+        val buf = ByteArray(n)
+        var got = 0
+        while (got < n) {
+            val r = input.read(buf, got, n - got)
+            if (r < 0) break
+            got += r
+        }
+        return when (got) {
+            0 -> null
+            n -> buf
+            else -> buf.copyOf(got)
+        }
+    }
+
+    /** Each chunk is bound to its position and to being the last one, so chunks cannot be reordered or cut off. */
+    private fun chunkAad(base: ByteArray, index: Long, last: Boolean): ByteArray {
+        val extra = ByteArray(9)
+        for (i in 0 until 8) extra[i] = (index shr (56 - 8 * i)).toByte()
+        extra[8] = if (last) 1 else 0
+        return base + extra
+    }
+
     /** Offers a file to a contact in a one-to-one chat. Returns an error message, or null when the offer went out. */
     fun sendFile(contactId: String, uri: Uri): String? {
         val contact = _contacts.value.firstOrNull { it.idHex == contactId } ?: return "Contact not found."
@@ -513,40 +560,45 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             }
         } catch (_: Exception) {
         }
-        if (size > MAX_FILE_BYTES) return TOO_BIG
-        val plain = try {
-            app.contentResolver.openInputStream(uri)?.use { input ->
-                val out = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    if (out.size() > MAX_FILE_BYTES) return TOO_BIG
-                }
-                out.toByteArray()
-            }
-        } catch (_: Exception) {
-            null
-        } ?: return "Could not read that file."
-        if (plain.isEmpty()) return "That file is empty."
         val shownName = safeFileName(name)
         val fid = Crypto.randomBytes(Envelope.FILE_ID_SIZE)
         val fidHex = Hex.encode(fid)
-        val sealed = Crypto.seal(identity.sharedKey(contact.pub), plain, Packet.aad(fid, identity.id, Hex.decode(contactId)))
+        if (size > 0 && app.cacheDir.usableSpace < size + size / 1000 * 2 + SPACE_MARGIN) return "Not enough free space on this phone."
+        val key = identity.sharedKey(contact.pub)
+        val base = Packet.aad(fid, identity.id, Hex.decode(contactId))
+        var total = 0L
         try {
-            outFile(fidHex).writeBytes(sealed)
+            val input = app.contentResolver.openInputStream(uri) ?: return "Could not read that file."
+            input.use { src ->
+                java.io.BufferedOutputStream(java.io.FileOutputStream(outFile(fidHex))).use { out ->
+                    var current = readChunk(src, FILE_CHUNK)
+                    var index = 0L
+                    while (current != null) {
+                        val next = readChunk(src, FILE_CHUNK)
+                        out.write(Crypto.seal(key, current, chunkAad(base, index, next == null)))
+                        total += current.size
+                        index++
+                        current = next
+                    }
+                }
+            }
         } catch (_: Exception) {
-            return "Not enough space to send that file."
+            outFile(fidHex).delete()
+            return "Could not read that file, or not enough space."
         }
+        if (total == 0L) {
+            outFile(fidHex).delete()
+            return "That file is empty."
+        }
+        val plainSize = total
         addMessage(
             Msg(
                 fidHex, contactId, "\uD83D\uDCCE $shownName", outgoing = true, ts = System.currentTimeMillis(), delivered = false,
-                fid = fidHex, fname = shownName, fsize = plain.size.toLong(), fstate = FileState.WAITING,
+                fid = fidHex, fname = shownName, fsize = plainSize, fstate = FileState.WAITING,
             ),
         )
         handler.post {
-            val offer = Envelope.encodeFileOffer(fid, plain.size.toLong(), shownName)
+            val offer = Envelope.encodeFileOffer(fid, plainSize, shownName)
             sendEphemeralTo(contact, offer)
             handler.postDelayed({ sendEphemeralTo(contact, offer) }, 1500) // once more, in case the first was missed
         }
@@ -560,10 +612,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Receiver: accept or decline an offered file. */
-    fun answerFile(fid: String, accept: Boolean) {
-        val m = findFile(fid) ?: return
-        if (m.outgoing || m.fstate != FileState.OFFER) return
-        val contact = _contacts.value.firstOrNull { it.idHex == m.contactId } ?: return
+    fun answerFile(fid: String, accept: Boolean): String? {
+        val m = findFile(fid) ?: return null
+        if (m.outgoing || m.fstate != FileState.OFFER) return null
+        val contact = _contacts.value.firstOrNull { it.idHex == m.contactId } ?: return null
+        // the encrypted copy and the final file are both on the phone for a moment
+        if (accept && app.filesDir.usableSpace < m.fsize * 2 + SPACE_MARGIN) return "Not enough free space for this file."
         setFileState(fid, if (accept) FileState.RECEIVING else FileState.DECLINED)
         handler.post {
             val reply = Envelope.encodeFileReply(Hex.decode(fid), accept)
@@ -571,6 +625,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             handler.postDelayed({ sendEphemeralTo(contact, reply) }, 1500)
         }
         if (accept) mainHandler.post { fileTransfer.receive(fid, _name.value) }
+        return null
     }
 
     /** Stops a file that is waiting or moving. */
@@ -582,24 +637,61 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         mainHandler.post { fileTransfer.cancel(fid) }
     }
 
-    private fun finishReceive(fid: String, sealed: ByteArray) {
-        val m = findFile(fid) ?: return
-        val contact = _contacts.value.firstOrNull { it.idHex == m.contactId }
-        val plain = contact?.let {
-            Crypto.open(identity.sharedKey(it.pub), sealed, Packet.aad(Hex.decode(fid), Hex.decode(m.contactId), identity.id))
-        }
-        if (plain == null || plain.size.toLong() != m.fsize) {
-            setFileState(fid, FileState.FAILED)
-            return
-        }
+    /** Decrypts the received file into its final place. Runs on its own thread: big files take a while. */
+    private fun finishReceive(fid: String, encrypted: File) {
+        Thread {
+            val ok = try {
+                decryptReceived(fid, encrypted)
+            } catch (_: Exception) {
+                false
+            } finally {
+                encrypted.delete()
+            }
+            handler.post { if (!ok) setFileState(fid, FileState.FAILED) }
+        }.start()
+    }
+
+    private fun decryptReceived(fid: String, encrypted: File): Boolean {
+        val m = findFile(fid) ?: return false
+        val contact = _contacts.value.firstOrNull { it.idHex == m.contactId } ?: return false
+        val key = identity.sharedKey(contact.pub)
+        val base = Packet.aad(Hex.decode(fid), Hex.decode(m.contactId), identity.id)
+        val dir = File(app.filesDir, "received").apply { mkdirs() }
+        val target = File(dir, fid + "_" + (m.fname ?: "file"))
+        var total = 0L
+        var good = false
         try {
-            val dir = File(app.filesDir, "received").apply { mkdirs() }
-            val file = File(dir, fid + "_" + (m.fname ?: "file"))
-            file.writeBytes(plain)
-            setFileState(fid, FileState.DONE, file.absolutePath)
+            encrypted.inputStream().buffered().use { src ->
+                java.io.BufferedOutputStream(java.io.FileOutputStream(target)).use { out ->
+                    var current = readChunk(src, FILE_CHUNK + Crypto.SEAL_OVERHEAD)
+                    var index = 0L
+                    good = current != null
+                    while (current != null) {
+                        val next = readChunk(src, FILE_CHUNK + Crypto.SEAL_OVERHEAD)
+                        val plain = Crypto.open(key, current, chunkAad(base, index, next == null))
+                        if (plain == null) {
+                            good = false
+                            break
+                        }
+                        out.write(plain)
+                        total += plain.size
+                        index++
+                        current = next
+                    }
+                }
+            }
         } catch (_: Exception) {
-            setFileState(fid, FileState.FAILED)
+            good = false
         }
+        if (!good || total != m.fsize) {
+            target.delete()
+            return false
+        }
+        handler.post {
+            setFileState(fid, FileState.DONE, target.absolutePath)
+            clearProgress(fid)
+        }
+        return true
     }
 
     // ------------------------------------------------------------ typing
@@ -668,7 +760,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     /** Sends "seen" for messages that arrived since the chat was last open, to whoever wrote them. */
     private fun tellSenderWeRead(chatId: String) {
-        val unseen = _messages.value[chatId].orEmpty().filter { !it.outgoing && !it.seen && !it.deleted }
+        val unseen = _messages.value[chatId].orEmpty().filter { !it.outgoing && !it.seen && !it.deleted && !it.system }
         if (unseen.isEmpty()) return
         // Receipts only for recent messages: old ones (from before this feature, or long ago) are marked silently.
         val recent = System.currentTimeMillis() - CHANGE_WINDOW_MS
@@ -1048,12 +1140,18 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                     }
                     members.add(GroupMember(id, key))
                 }
+                for (gone in group.members.filter { old -> members.none { it.idHex == old.idHex } }) {
+                    systemNote(group.chatId, "${nameOf(gone.idHex)} is no longer in the group")
+                }
+                for (new in members.filter { m -> group.members.none { it.idHex == m.idHex } }) {
+                    systemNote(group.chatId, "${nameOf(new.idHex)} was added")
+                }
                 _groups.update { list -> list.map { if (it.idHex == gid) Group(gid, it.name, members, it.adminId) else it } }
                 scheduleSave(saveGroups)
                 true
             }
             is Envelope.FileOffer -> {
-                if (contact == null || body.size > MAX_FILE_BYTES) return true // files only from contacts
+                if (contact == null || body.size <= 0) return true // files only from contacts
                 val fidHex = Hex.encode(body.fileId)
                 val shown = safeFileName(body.name)
                 addMessage(
@@ -1110,7 +1208,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 true
             }
             is Envelope.Left -> {
-                memberGone(Hex.encode(body.groupId), senderHex)
+                memberGone(Hex.encode(body.groupId), senderHex, note = "%n left")
                 true
             }
             is Envelope.Declined -> {
@@ -1309,7 +1407,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private fun notifyConversation(key: String, title: String, group: Boolean = false, request: Boolean = false) {
         if (appInForeground || _muted.value.contains(key)) return
         val readAt = _readAt.value[key] ?: 0L
-        val unread = _messages.value[key].orEmpty().filter { !it.outgoing && it.ts > readAt }
+        val unread = _messages.value[key].orEmpty().filter { !it.outgoing && !it.system && it.ts > readAt }
         if (unread.isEmpty()) return
         fun line(m: Msg) = if (group) nameOf(m.senderId) + ": " + m.text else m.text
         val style = NotificationCompat.InboxStyle()
@@ -1390,9 +1488,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val MAX_ALERTS = 30
         const val MAX_GROUPS = 30
         const val CHANGE_WINDOW_MS = 24L * 60 * 60 * 1000
-        const val MAX_FILE_BYTES = 15 * 1024 * 1024
-        /** Returned by sendFile when the file is too big for OFFGRID; the app then offers the phone's own Nearby Share. */
-        const val TOO_BIG = "too_big"
+        const val FILE_CHUNK = 64 * 1024
+        const val SPACE_MARGIN = 50L * 1024 * 1024
         const val OFFER_WAIT_MS = 90_000L
         const val TYPING_SEND_MS = 3_000L
         const val TYPING_SHOW_MS = 5_000L

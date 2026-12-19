@@ -135,6 +135,7 @@ class Storage(private val dir: File) {
             // a transfer that was running when the app stopped is over
             fstate = if (o.has("fs")) o.getString("fs").let { if (FileState.inFlight(it)) FileState.FAILED else it } else null,
             fpath = if (o.has("fp")) o.getString("fp") else null,
+            system = o.optBoolean("sy", false),
             reactions = o.optJSONObject("r")?.let { r -> r.keys().asSequence().associateWith { k -> r.getString(k) } } ?: emptyMap(),
         )
     }
@@ -153,6 +154,7 @@ class Storage(private val dir: File) {
                             if (it.edited) o.put("e", true)
                             if (it.deleted) o.put("x", true)
                             if (it.seen) o.put("sn", true)
+                            if (it.system) o.put("sy", true)
                             if (it.fid != null) {
                                 o.put("fi", it.fid).put("fz", it.fsize)
                                 if (it.fname != null) o.put("fn", it.fname)

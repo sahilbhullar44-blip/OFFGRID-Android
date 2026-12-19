@@ -125,7 +125,7 @@ private sealed interface Screen {
 }
 
 private fun unreadCount(list: List<Msg>?, readAt: Long): Int =
-    list.orEmpty().count { !it.outgoing && it.ts > readAt }
+    list.orEmpty().count { !it.outgoing && !it.system && it.ts > readAt }
 
 // ------------------------------------------------------------------ entry
 
@@ -1055,11 +1055,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
         if (uri != null) {
             fileScope.launch {
                 val error = withContext(Dispatchers.IO) { repo.sendFile(contactId, uri) }
-                if (error == Repository.TOO_BIG) {
-                    shareWithPhone(toastContext, uri)
-                } else if (error != null) {
-                    Toast.makeText(toastContext, error, Toast.LENGTH_LONG).show()
-                }
+                if (error != null) Toast.makeText(toastContext, error, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1068,6 +1064,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     val isBlocked = blockedMap.containsKey(contactId)
     val mutedSet by repo.muted.collectAsState()
     val typingNow by repo.typing.collectAsState()
+    val fileProgress by repo.fileProgress.collectAsState()
     var confirmDeleteContact by remember { mutableStateOf(false) }
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
@@ -1132,11 +1129,14 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             items(messages.asReversed(), key = { it.id }) { Bubble(
                 it,
                 onLongPress = { m -> selected = m },
+                progress = it.fid?.let { fileProgress[it] },
                 onFile = { m, action ->
                     val fid = m.fid
                     if (fid != null) {
                         when (action) {
-                            "accept" -> withWifiPermission { repo.answerFile(fid, true) }
+                            "accept" -> withWifiPermission {
+                                repo.answerFile(fid, true)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_LONG).show() }
+                            }
                             "decline" -> repo.answerFile(fid, false)
                             "cancel" -> repo.cancelFile(fid)
                             "open" -> openReceivedFile(toastContext, m)
@@ -1274,6 +1274,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     var showMembers by remember { mutableStateOf(false) }
     val mutedSet by repo.muted.collectAsState()
     val typingNow by repo.typing.collectAsState()
+    val fileProgress by repo.fileProgress.collectAsState()
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
     LaunchedEffect(group == null) { if (group == null) onBack() }
@@ -1721,21 +1722,8 @@ private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String
     }
 }
 
-/** Bigger than OFFGRID's own limit: hand the file to the phone's built-in Nearby Share / Quick Share. */
-private fun shareWithPhone(context: android.content.Context, uri: android.net.Uri) {
-    Toast.makeText(context, "Over 15 MB. Choose Quick Share or Nearby Share, then pick the other phone.", Toast.LENGTH_LONG).show()
-    val send = Intent(Intent.ACTION_SEND)
-        .setType(context.contentResolver.getType(uri) ?: "*/*")
-        .putExtra(Intent.EXTRA_STREAM, uri)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    try {
-        context.startActivity(Intent.createChooser(send, "Send with Nearby Share"))
-    } catch (_: Exception) {
-        Toast.makeText(context, "Could not open the share menu.", Toast.LENGTH_SHORT).show()
-    }
-}
-
 private fun formatSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> String.format("%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
     bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
     bytes >= 1024 -> (bytes / 1024).toString() + " KB"
     else -> "$bytes B"
@@ -1789,7 +1777,18 @@ private fun Bubble(
     senderName: String? = null,
     onLongPress: ((Msg) -> Unit)? = null,
     onFile: ((Msg, String) -> Unit)? = null,
+    progress: Int? = null,
 ) {
+    if (msg.system) {
+        Text(
+            msg.text,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 24.dp),
+        )
+        return
+    }
     val outgoing = msg.outgoing
     Column(
         Modifier.fillMaxWidth(),
@@ -1841,8 +1840,8 @@ private fun Bubble(
             val label = when (msg.fstate) {
                 FileState.OFFER -> "Wants to send you this file"
                 FileState.WAITING -> "Waiting for them to accept…"
-                FileState.SENDING -> "Sending… keep both phones close"
-                FileState.RECEIVING -> "Receiving… keep both phones close"
+                FileState.SENDING -> "Sending" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
+                FileState.RECEIVING -> "Receiving" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
                 FileState.DONE -> if (outgoing) "Sent" else "Received"
                 FileState.DECLINED -> "Declined"
                 else -> "Failed. Try again with both phones close."

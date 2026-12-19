@@ -109,6 +109,9 @@ object Crypto {
         return mac.doFinal(data)
     }
 
+    /** Bytes added by [seal]: nonce plus tag. */
+    val SEAL_OVERHEAD: Int get() = NONCE_SIZE + TAG_BITS / 8
+
     /** Returns nonce(12) || ciphertext || tag(16). */
     fun seal(key: ByteArray, plaintext: ByteArray, aad: ByteArray): ByteArray {
         val nonce = randomBytes(NONCE_SIZE)
