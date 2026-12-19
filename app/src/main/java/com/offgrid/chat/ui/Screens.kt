@@ -1223,15 +1223,17 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
         }
     }
 
+    var hiddenRadar by remember { mutableStateOf(setOf<String>()) }
     messages.lastOrNull { FileState.inFlight(it.fstate) }?.let { active ->
         val fid = active.fid
-        if (fid != null) {
+        if (fid != null && fid !in hiddenRadar) {
             RadarDialog(
                 name = contact?.name.orEmpty(),
                 sending = active.outgoing,
                 state = active.fstate,
                 progress = fileProgress[fid],
                 onCancel = { repo.cancelFile(fid) },
+                onHide = { hiddenRadar = hiddenRadar + fid },
             )
         }
     }
@@ -1443,20 +1445,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
 
     if (showMembers && group != null) MembersDialog(repo, group, onDismiss = { showMembers = false })
 
-    messages.lastOrNull { FileState.inFlight(it.fstate) }?.let { active ->
-        val fid = active.fid
-        if (fid != null) {
-            RadarDialog(
-                name = if (active.outgoing) group?.name.orEmpty() else repo.nameOf(active.senderId),
-                sending = active.outgoing,
-                group = active.outgoing,
-                state = active.fstate,
-                progress = fileProgress[fid],
-                detail = fileInfo[fid],
-                onCancel = { repo.cancelFile(fid) },
-            )
-        }
-    }
+    // Group files run quietly in the background: progress is shown in the message, no popup.
 
     selected?.let { m ->
         MessageActionsDialog(
@@ -1793,6 +1782,7 @@ private fun RadarDialog(
     onCancel: () -> Unit,
     group: Boolean = false,
     detail: String? = null,
+    onHide: (() -> Unit)? = null,
 ) {
     val transition = rememberInfiniteTransition(label = "radar")
     val sweep by transition.animateFloat(
@@ -1809,7 +1799,7 @@ private fun RadarDialog(
     )
     val color = MaterialTheme.colorScheme.primary
     val moving = (progress != null || (group && state == FileState.SENDING)) && state != FileState.WAITING
-    Dialog(onDismissRequest = {}) {
+    Dialog(onDismissRequest = { onHide?.invoke() }) {
         Column(
             Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1844,12 +1834,15 @@ private fun RadarDialog(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                if (detail != null) detail else if (moving) "$progress%" else "Keep both phones close. It keeps searching until you cancel.",
+                if (detail != null) detail else if (moving) "$progress%" else "Keep both phones close. Hide this and keep chatting: it carries on in the background.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
             )
             Spacer(Modifier.height(12.dp))
-            TextButton(onClick = onCancel) { Text("Cancel") }
+            Row {
+                if (onHide != null) TextButton(onClick = onHide) { Text("Hide") }
+                TextButton(onClick = onCancel) { Text("Cancel") }
+            }
         }
     }
 }
@@ -2087,11 +2080,16 @@ private fun Bubble(
                         )
                         Spacer(Modifier.height(6.dp))
                     }
-                    Text(
-                        msg.fname ?: msg.text,
-                        fontSize = if (preview != null) 13.sp else 16.sp,
-                        color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    )
+                    // with a preview picture, the name only shows once the file is here
+                    if (preview == null || msg.fstate == FileState.DONE) {
+                        Text(
+                            msg.fname ?: msg.text,
+                            fontSize = if (preview != null) 12.sp else 16.sp,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -2113,12 +2111,12 @@ private fun Bubble(
         if (msg.fid != null && !msg.deleted && onFile != null) {
             val label = when (msg.fstate) {
                 FileState.OFFER -> "Wants to send you this file"
-                FileState.WAITING -> if (detail != null) "Waiting for members · $detail" else "Waiting for them to accept…"
-                FileState.SENDING -> if (detail != null) "Sending to members · $detail" else "Sending" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
+                FileState.WAITING -> if (detail != null) "Sending in the background · $detail" else "Waiting for them to be nearby…"
+                FileState.SENDING -> if (detail != null) "Sending · $detail" else "Sending" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
                 FileState.RECEIVING -> "Receiving" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
                 FileState.DONE -> if (outgoing) (detail ?: "Sent") else "Received"
-                FileState.DECLINED -> "Declined"
-                else -> "Failed. Try again with both phones close."
+                FileState.DECLINED -> if (outgoing) "Declined" else "Not downloaded"
+                else -> if (outgoing) "Cancelled" else "Not downloaded"
             }
             Text(
                 label + " · " + formatSize(msg.fsize),
@@ -2135,7 +2133,7 @@ private fun Bubble(
                     FileState.WAITING, FileState.SENDING, FileState.RECEIVING ->
                         TextButton(onClick = { onFile(msg, "cancel") }) { Text("Cancel") }
                     FileState.DONE -> if (!outgoing) TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
-                    else -> Unit
+                    else -> if (!outgoing) TextButton(onClick = { onFile(msg, "accept") }) { Text("Download") }
                 }
             }
         }

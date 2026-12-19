@@ -42,6 +42,9 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
         fun onMemberFailed(fileId: String, memberId: String)
 
+        /** Group file, sender side: this member is connected or bytes are still moving to them. */
+        fun onMemberActive(fileId: String, memberId: String)
+
         fun onFailed(fileId: String)
     }
 
@@ -238,6 +241,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 when (update.status) {
                     PayloadTransferUpdate.Status.SUCCESS -> listener.onMemberSent(fileId, member)
                     PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> listener.onMemberFailed(fileId, member)
+                    PayloadTransferUpdate.Status.IN_PROGRESS -> listener.onMemberActive(fileId, member)
                     else -> Unit
                 }
             }
@@ -253,6 +257,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 if (result.status.isSuccess) {
                     val payload = Payload.fromFile(encrypted)
                     memberOfPayload[payload.id] = member
+                    listener.onMemberActive(fileId, member)
                     client.sendPayload(endpointId, payload)
                 } else {
                     listener.onMemberFailed(fileId, member)
