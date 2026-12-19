@@ -2315,7 +2315,8 @@ private val guideTopics = listOf(
             "Allow Nearby devices, Location and Notifications when asked. Sending files asks for Nearby devices once more.",
             "Keep Bluetooth on. A banner appears if it is off.",
             "Leave the OFFGRID notification alone. It keeps the app alive in the background so it can relay messages. Do not force stop the app.",
-            "If your phone stops it in the background, open Settings, Battery, OFFGRID and allow background activity.",
+            "Swiping OFFGRID away from recent apps is fine: it restarts by itself and files still on offer carry on. Some phones (Xiaomi, Oppo, Vivo, Realme, Samsung) refuse that. There, set Battery to No restrictions and turn Autostart on for OFFGRID.",
+            "Do not use Force stop. Android then keeps the app off until you open it yourself.",
         ),
     ),
     GuideTopic(
@@ -2335,7 +2336,7 @@ private val guideTopics = listOf(
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "While someone is typing you see typing… under their name. In a group it shows who is typing, such as Amit and Riya are typing…. It only shows for people in range.",
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
-            "Swipe a contact right to delete the contact and the chat.",
+            "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. Works for contacts and groups.",
         ),
     ),
     GuideTopic(
@@ -2362,7 +2363,7 @@ private val guideTopics = listOf(
             "Photos, videos and PDFs show a small preview in the chat. Tap a received photo, or tap Open, to view it in another app. Other files show only the name.",
             "A received file is kept inside the app. Delete for me removes it and its preview.",
             "You need free space: the sender needs room for a temporary encrypted copy, the receiver for two copies while it unpacks. If there is not enough, the app says so.",
-            "If a transfer breaks, the file stays on offer. On the receiving side tap Download to fetch it again when you are near the sender.",
+            "If a transfer breaks, nothing is lost: the part that already arrived is kept (for 2 days) and the next try carries on from there, not from zero. On the receiving side tap Download to continue when you are near the sender.",
             "Needs Google Play services on both phones. Files go only to your contacts and group members.",
         ),
     ),
@@ -2380,12 +2381,13 @@ private val guideTopics = listOf(
         listOf(
             "Chats, then Group. Name it and pick 2 to 5 contacts (up to 6 people with you). Each person must have you as a contact.",
             "Whoever creates the group is its admin. The admin opens Members (⋮ menu) to add or remove people.",
-            "Others see Members too but cannot change it. Anyone can Leave group. When the admin deletes the group, it ends for everyone.",
+            "Everyone in the group can open Members (tap the group name at the top) and see each person by name. Next to anyone who is not your contact there is Add contact, so you can chat with them one-to-one. Only the admin can add or remove people. Anyone can Leave group. When the admin deletes the group, it ends for everyone.",
+            "Names come from the members themselves, shared inside the group. A person whose phone has not synced with yours yet shows as Member and a short code until their name arrives.",
             "Grey lines in the chat tell what happened: Amit left, You added Riya, Riya was added, Amit is no longer in the group.",
             "In a group, a name appears above each incoming message. Delivered means at least one member received it. Blue ticks mean at least one member saw it.",
             "React, edit, delete and forward work in groups too. Files too: tap the paperclip, and every member receives it by itself.",
             "If someone has blocked you, you cannot add them to a group: you get a message saying they cannot be added, and they are taken off the list.",
-            "Send a file to a group with the paperclip too. It reaches every member by itself, straight from your phone, so keep them close. A member whose Wi-Fi, Bluetooth or permissions are off sees an Accept button instead. The status shows how many received it. Cancel stops it for everyone still waiting.",
+            "Files in a group go out in the background, with no popup, so you can keep chatting. The file stays on offer for 24 hours, even if you swipe the app away. Members who are near get it now; the others get it by themselves when their phone comes near yours. Each member sees it once. The message shows how many have it, such as 2 of 3 received. A member whose Wi-Fi, Bluetooth or permissions are off sees a Download button instead. Cancel stops it for everyone still waiting.",
         ),
     ),
     GuideTopic(
