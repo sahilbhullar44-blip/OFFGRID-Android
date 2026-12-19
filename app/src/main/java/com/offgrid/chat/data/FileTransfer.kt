@@ -65,19 +65,18 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         arm(fileId)
     }
 
-    /** Bytes are still moving: start the quiet-time clock again. */
-    private fun touch(fileId: String, update: PayloadTransferUpdate) {
+    /** Bytes are still moving: start the quiet-time clock again and report the percentage. */
+    private fun alive(fileId: String, percent: Int) {
         if (!active.containsKey(fileId)) return
         active.remove(fileId)?.let { main.removeCallbacks(it) }
         arm(fileId)
-        if (update.totalBytes > 0) {
-            val percent = (update.bytesTransferred * 100 / update.totalBytes).toInt().coerceIn(0, 100)
-            if (percent != lastPercent[fileId]) {
-                lastPercent[fileId] = percent
-                listener.onProgress(fileId, percent)
-            }
+        if (percent != lastPercent[fileId]) {
+            lastPercent[fileId] = percent
+            listener.onProgress(fileId, percent)
         }
     }
+
+    private val generation = HashMap<String, Int>()
 
     private val lastPercent = HashMap<String, Int>()
 
@@ -104,23 +103,54 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         }
     }
 
-    /** Sender: wait for the receiver and send [encrypted]. */
+    /** The sender streams the file from byte [offset], so a transfer that broke carries on where it stopped. */
+    private fun streamFrom(encrypted: File, offset: Long): Payload {
+        val input = java.io.FileInputStream(encrypted)
+        input.channel.position(offset.coerceIn(0L, encrypted.length()))
+        return Payload.fromStream(input)
+    }
+
+    private fun offsetOf(p: Payload): Long? =
+        if (p.type == Payload.Type.BYTES) p.asBytes()?.takeIf { it.size == 8 }?.let { java.nio.ByteBuffer.wrap(it).long } else null
+
+    private fun isAck(p: Payload) = p.type == Payload.Type.BYTES && p.asBytes()?.size == 1
+
+    /**
+     * Sender: wait for the receiver and send [encrypted]. The receiver first says how many bytes it already has; the
+     * file is streamed from there, and the receiver confirms when it holds all of it.
+     */
     fun send(fileId: String, encrypted: File) {
         arm(fileId, SEARCH_MS)
+        val total = encrypted.length().coerceAtLeast(1L)
+        var offset = 0L
+        var payloadId = -1L
         val callbacks = object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
                 connected(fileId)
                 client.acceptConnection(endpointId, object : PayloadCallback() {
-                    override fun onPayloadReceived(endpointId: String, payload: Payload) {}
+                    override fun onPayloadReceived(endpointId: String, payload: Payload) {
+                        val off = offsetOf(payload)
+                        if (off != null) {
+                            try {
+                                offset = off
+                                val stream = streamFrom(encrypted, off)
+                                payloadId = stream.id
+                                client.sendPayload(endpointId, stream)
+                            } catch (_: Exception) {
+                                fail(fileId)
+                            }
+                        } else if (isAck(payload) && finish(fileId)) {
+                            stopAll()
+                            listener.onSent(fileId)
+                        }
+                    }
 
                     override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
+                        if (update.payloadId != payloadId) return
                         when (update.status) {
-                            PayloadTransferUpdate.Status.SUCCESS -> if (finish(fileId)) {
-                                stopAll()
-                                listener.onSent(fileId)
-                            }
                             PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> fail(fileId)
-                            PayloadTransferUpdate.Status.IN_PROGRESS -> touch(fileId, update)
+                            PayloadTransferUpdate.Status.IN_PROGRESS ->
+                                alive(fileId, ((offset + update.bytesTransferred) * 100 / total).toInt().coerceIn(0, 99))
                             else -> Unit
                         }
                     }
@@ -128,12 +158,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
             }
 
             override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
-                if (result.status.isSuccess) {
-                    client.stopAdvertising()
-                    client.sendPayload(endpointId, Payload.fromFile(encrypted))
-                } else {
-                    fail(fileId)
-                }
+                if (result.status.isSuccess) client.stopAdvertising() else fail(fileId)
             }
 
             override fun onDisconnected(endpointId: String) {}
@@ -142,42 +167,43 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         client.startAdvertising(fileId, SERVICE_ID, callbacks, options).addOnFailureListener { fail(fileId) }
     }
 
-    /** Receiver: find the sender and take the file. */
-    fun receive(fileId: String, myName: String, multi: Boolean = false) {
+    /**
+     * Receiver: find the sender and take the file. Bytes already in [part] are kept, so a broken transfer resumes;
+     * [expected] is the full size of the encrypted file. When complete, [part] becomes the encrypted file.
+     */
+    fun receive(fileId: String, myName: String, multi: Boolean, part: File, expected: Long) {
         arm(fileId, SEARCH_MS)
-        var payloadId = -1L
-        var payload: Payload? = null
+        val gen = (generation[fileId] ?: 0) + 1
+        generation[fileId] = gen
+        if (part.exists() && part.length() > expected) part.delete()
+        var streamId = -1L
         val connection = object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
                 connected(fileId)
                 client.acceptConnection(endpointId, object : PayloadCallback() {
                     override fun onPayloadReceived(endpointId: String, p: Payload) {
-                        if (p.type == Payload.Type.FILE) {
-                            payload = p
-                            payloadId = p.id
+                        if (p.type == Payload.Type.STREAM) {
+                            streamId = p.id
+                            readStream(fileId, gen, endpointId, p, part, expected)
                         }
                     }
 
                     override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
-                        if (update.payloadId != payloadId) return
-                        when (update.status) {
-                            PayloadTransferUpdate.Status.SUCCESS -> {
-                                val received = payload
-                                if (finish(fileId)) {
-                                    stopAll()
-                                    copyReceived(fileId, received)
-                                }
-                            }
-                            PayloadTransferUpdate.Status.IN_PROGRESS -> touch(fileId, update)
-                            PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> fail(fileId)
-                            else -> Unit
+                        if (update.payloadId != streamId) return
+                        if (update.status == PayloadTransferUpdate.Status.FAILURE || update.status == PayloadTransferUpdate.Status.CANCELED) {
+                            // the reader thread notices the cut and keeps what arrived
                         }
                     }
                 })
             }
 
             override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
-                if (!result.status.isSuccess) fail(fileId)
+                if (result.status.isSuccess) {
+                    val have = java.nio.ByteBuffer.allocate(8).putLong(if (part.exists()) part.length() else 0L).array()
+                    client.sendPayload(endpointId, Payload.fromBytes(have))
+                } else {
+                    fail(fileId)
+                }
             }
 
             override fun onDisconnected(endpointId: String) {}
@@ -195,52 +221,86 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         client.startDiscovery(SERVICE_ID, discovery, options).addOnFailureListener { fail(fileId) }
     }
 
-    /** Copies what Nearby saved into our own temporary file, off the main thread, and tells the listener. */
-    private fun copyReceived(fileId: String, payload: Payload?) {
+    /** Appends the incoming stream to [part] on its own thread. Everything that arrived stays, even if the link breaks. */
+    private fun readStream(fileId: String, gen: Int, endpointId: String, payload: Payload, part: File, expected: Long) {
         Thread {
-            val target = File(app.cacheDir, "in_$fileId.enc")
             var ok = false
             try {
-                val uri = payload?.asFile()?.asUri()
-                if (uri != null) {
-                    app.contentResolver.openInputStream(uri)?.use { input ->
-                        target.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
-                        ok = true
-                    }
-                    try {
-                        payload.asFile()?.asJavaFile()?.delete()
-                        app.contentResolver.delete(uri, null, null)
-                    } catch (_: Exception) {
+                val input = payload.asStream()?.asInputStream() ?: throw java.io.IOException("no stream")
+                var have = if (part.exists()) part.length() else 0L
+                java.io.FileOutputStream(part, true).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        have += n
+                        val percent = if (expected > 0) (have * 100 / expected).toInt().coerceIn(0, 99) else 0
+                        main.post { if (generation[fileId] == gen) alive(fileId, percent) }
                     }
                 }
+                ok = part.length() == expected
             } catch (_: Exception) {
                 ok = false
             }
             main.post {
-                if (ok) listener.onReceived(fileId, target) else {
-                    target.delete()
-                    listener.onFailed(fileId)
+                if (generation[fileId] != gen) return@post
+                if (ok) {
+                    if (finish(fileId)) {
+                        val whole = File(app.cacheDir, "in_$fileId.enc")
+                        whole.delete()
+                        if (part.renameTo(whole)) {
+                            try {
+                                client.sendPayload(endpointId, Payload.fromBytes(byteArrayOf(1))) // "I have it all"
+                            } catch (_: Exception) {
+                            }
+                            main.postDelayed({ stopAll() }, 1500)
+                            listener.onReceived(fileId, whole)
+                        } else {
+                            stopAll()
+                            listener.onFailed(fileId)
+                        }
+                    }
+                } else {
+                    fail(fileId)
                 }
             }
         }.start()
     }
 
     /**
-     * Group file, sender side: stay visible and send the same (already encrypted) file to every member that connects,
-     * one connection each. Members are told apart by the name they connect with, which is their node id. Runs until
-     * [stopMulti]; the caller owns the timeout.
+     * Group file, sender side: stay visible and serve the same (already encrypted) file to every member that connects,
+     * one connection each, each from the point that member already has. Members are told apart by the name they
+     * connect with, which is their node id. Runs until [stopMulti]; the caller owns the timeout.
      */
     fun sendMulti(fileId: String, encrypted: File) {
         val memberOfEndpoint = HashMap<String, String>()
         val memberOfPayload = HashMap<Long, String>()
+        val done = HashSet<String>()
         val payloadCallback = object : PayloadCallback() {
-            override fun onPayloadReceived(endpointId: String, payload: Payload) {}
+            override fun onPayloadReceived(endpointId: String, payload: Payload) {
+                val member = memberOfEndpoint[endpointId] ?: return
+                val off = offsetOf(payload)
+                if (off != null) {
+                    try {
+                        val stream = streamFrom(encrypted, off)
+                        memberOfPayload[stream.id] = member
+                        listener.onMemberActive(fileId, member)
+                        client.sendPayload(endpointId, stream)
+                    } catch (_: Exception) {
+                        listener.onMemberFailed(fileId, member)
+                    }
+                } else if (isAck(payload)) {
+                    done.add(member)
+                    listener.onMemberSent(fileId, member)
+                }
+            }
 
             override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
                 val member = memberOfPayload[update.payloadId] ?: return
                 when (update.status) {
-                    PayloadTransferUpdate.Status.SUCCESS -> listener.onMemberSent(fileId, member)
-                    PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> listener.onMemberFailed(fileId, member)
+                    PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED ->
+                        if (member !in done) listener.onMemberFailed(fileId, member)
                     PayloadTransferUpdate.Status.IN_PROGRESS -> listener.onMemberActive(fileId, member)
                     else -> Unit
                 }
@@ -254,17 +314,13 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
             override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
                 val member = memberOfEndpoint[endpointId] ?: return
-                if (result.status.isSuccess) {
-                    val payload = Payload.fromFile(encrypted)
-                    memberOfPayload[payload.id] = member
-                    listener.onMemberActive(fileId, member)
-                    client.sendPayload(endpointId, payload)
-                } else {
-                    listener.onMemberFailed(fileId, member)
-                }
+                if (result.status.isSuccess) listener.onMemberActive(fileId, member) else listener.onMemberFailed(fileId, member)
             }
 
-            override fun onDisconnected(endpointId: String) {}
+            override fun onDisconnected(endpointId: String) {
+                val member = memberOfEndpoint[endpointId] ?: return
+                if (member !in done) listener.onMemberFailed(fileId, member)
+            }
         }
         val options = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_STAR).build()
         client.startAdvertising(fileId, SERVICE_ID, callbacks, options)

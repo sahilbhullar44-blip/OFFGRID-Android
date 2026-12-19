@@ -524,6 +524,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     /** The encrypted copy of a file we are sending, kept until it is delivered or the offer ends. */
     private fun outFile(fid: String) = File(app.cacheDir, "out_$fid.enc")
 
+    /** What has arrived so far of a file we are receiving. It stays after a break, so the next try carries on from there. */
+    private fun partFile(fid: String) = File(app.cacheDir, "in_$fid.part")
+
+    /** Size of the encrypted file for a plain size: every 64 KB chunk gets a fixed overhead. */
+    private fun encryptedSize(plain: Long) = plain + (plain + FILE_CHUNK - 1) / FILE_CHUNK * Crypto.SEAL_OVERHEAD
+
     private fun findFile(fid: String): Msg? = _messages.value.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.fid == fid } }
 
     private fun setFileState(fid: String, state: String, path: String? = null) {
@@ -713,6 +719,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     /** After a restart: files we were still offering go back on offer, so swiping the app away does not lose them. */
     private fun resumeFiles() {
+        app.cacheDir.listFiles()?.forEach {
+            if (it.name.startsWith("in_") && it.name.endsWith(".part") && System.currentTimeMillis() - it.lastModified() > 2 * 24 * 60 * 60_000L) it.delete()
+        }
         val saved = storage.loadGroupFiles()
         val now = System.currentTimeMillis()
         _messages.value.values.flatten().filter { it.outgoing && it.fid != null && it.fstate == FileState.WAITING }.forEach { m ->
@@ -895,7 +904,13 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             handler.postDelayed({ sendEphemeralToMember(peer, reply) }, 1500)
         }
         // in a group the sender serves several members, so each connects under its own node id
-        if (accept) mainHandler.post { fileTransfer.receive(fid, if (inGroup) identity.idHex else _name.value, multi = inGroup) }
+        if (accept) {
+            val part = partFile(fid)
+            val expected = encryptedSize(m.fsize)
+            mainHandler.post { fileTransfer.receive(fid, if (inGroup) identity.idHex else _name.value, inGroup, part, expected) }
+        } else {
+            partFile(fid).delete()
+        }
         return null
     }
 
@@ -905,6 +920,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (!FileState.inFlight(m.fstate)) return
         setFileState(fid, FileState.FAILED)
         outFile(fid).delete()
+        partFile(fid).delete()
         clearProgress(fid)
         mainHandler.post { fileTransfer.cancel(fid) }
         // tell the other phone(s), so they stop waiting too (a "no" reply means cancelled)
@@ -1497,6 +1513,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                     (m.fstate == FileState.OFFER || m.fstate == FileState.RECEIVING)
                 ) {
                     setFileState(fidHex, FileState.FAILED)
+                    partFile(fidHex).delete()
                     clearProgress(fidHex)
                     mainHandler.post { fileTransfer.cancel(fidHex) }
                     return true
@@ -1506,6 +1523,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 ) {
                     // the sender cancelled
                     setFileState(fidHex, FileState.FAILED)
+                    partFile(fidHex).delete()
                     clearProgress(fidHex)
                     mainHandler.post { fileTransfer.cancel(fidHex) }
                 } else if (m != null && m.outgoing && m.contactId == senderHex && m.fstate == FileState.SENDING && !body.accept) {
