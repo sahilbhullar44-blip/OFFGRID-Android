@@ -948,7 +948,7 @@ private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, u
         Column(Modifier.weight(1f)) {
             Text(contact.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             if (codeHint != null) {
-                Text("Code $codeHint", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (codeHint.startsWith("Group")) codeHint else "Code $codeHint", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(
                 last?.let { (if (it.outgoing) "You: " else "") + (if (it.deleted) "This message was deleted" else it.text) } ?: "No messages yet",
