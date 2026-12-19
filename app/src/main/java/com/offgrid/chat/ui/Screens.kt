@@ -92,6 +92,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.produceState
@@ -1085,7 +1087,7 @@ private fun ContactRow(
         Spacer(Modifier.size(12.dp))
         Column(Modifier.height(44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.SpaceBetween) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (muted) Text("\uD83D\uDD15", fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp)) // muted bell
+                if (muted) MutedIcon(Modifier.padding(end = 6.dp))
                 Text(
                     if (last != null) formatTime(last.ts) else "",
                     fontSize = 12.sp,
@@ -1093,6 +1095,29 @@ private fun ContactRow(
                 )
             }
             if (unread > 0) UnreadBadge(unread) else Spacer(Modifier.size(22.dp))
+        }
+    }
+}
+
+/** A plain grey bell with a line through it, like the muted mark in WhatsApp. */
+@Composable
+private fun MutedIcon(modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier.size(14.dp)) {
+        scale(size.width / 24f, pivot = Offset.Zero) {
+            val stroke = Stroke(width = 2f, cap = StrokeCap.Round)
+            val bell = Path().apply {
+                moveTo(4f, 19f)
+                lineTo(6f, 17f)
+                lineTo(6f, 11f)
+                arcTo(Rect(6f, 5f, 18f, 17f), 180f, 180f, false)
+                lineTo(18f, 17f)
+                lineTo(20f, 19f)
+                close()
+            }
+            drawPath(bell, color, style = stroke)
+            drawLine(color, Offset(10f, 22f), Offset(14f, 22f), strokeWidth = 2f, cap = StrokeCap.Round)
+            drawLine(color, Offset(3f, 3f), Offset(21f, 21f), strokeWidth = 2f, cap = StrokeCap.Round)
         }
     }
 }
@@ -2540,7 +2565,7 @@ private val guideTopics = listOf(
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "While someone is typing you see typing… under their name. In a group it shows who is typing, such as Amit and Riya are typing…. It only shows for people in range.",
             "A number on a chat shows unread messages. The Chats tab shows the total. Notifications list the latest unread messages.",
-            "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. A short message tells you which one happened, and a muted chat shows a crossed bell next to its time. Works for contacts and groups.",
+            "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. A short message tells you which one happened, and a muted chat shows a small grey crossed bell next to its time. Works for contacts and groups.",
         ),
     ),
     GuideTopic(
