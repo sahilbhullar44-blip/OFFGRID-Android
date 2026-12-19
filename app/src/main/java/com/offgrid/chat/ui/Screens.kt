@@ -42,7 +42,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.WindowInsets
@@ -574,6 +577,7 @@ private fun formatTime(ts: Long): String {
 
 // ------------------------------------------------------------------ chats list
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatsScreen(
     repo: Repository,
@@ -605,6 +609,30 @@ private fun ChatsScreen(
     val peers by repo.peerCount.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<Contact?>(null) }
+    val favorites by repo.favorites.collectAsState()
+    val lists by repo.lists.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("all") } // all, unread, groups, fav, or "list:<name>"
+    var optionsFor by remember { mutableStateOf<Pair<String, String>?>(null) } // chat id to title
+    var newList by remember { mutableStateOf(false) }
+    var deleteList by remember { mutableStateOf<String?>(null) }
+    if (filter.startsWith("list:") && lists.none { "list:" + it.name == filter }) filter = "all"
+    val q = query.trim()
+    fun isUnread(id: String) = unreadCount(messages[id], readTimes[id] ?: 0L) > 0
+    fun inFilter(id: String, isGroup: Boolean): Boolean = when {
+        filter == "unread" -> isUnread(id)
+        filter == "groups" -> isGroup
+        filter == "fav" -> id in favorites
+        filter.startsWith("list:") -> lists.firstOrNull { "list:" + it.name == filter }?.ids?.contains(id) == true
+        else -> true
+    }
+    fun matches(name: String, id: String) =
+        q.isEmpty() || name.contains(q, true) || (messages[id]?.lastOrNull()?.takeIf { !it.deleted }?.text?.contains(q, true) == true)
+    val shownGroups = groups.filter { inFilter(it.chatId, true) && matches(it.name, it.chatId) }
+    val shownContacts = contacts.filter { inFilter(it.idHex, false) && matches(it.name, it.idHex) }
+    val shownRequests = requests.filter {
+        (filter == "all" || (filter == "unread" && isUnread(it.idHex))) && matches(it.name, it.idHex)
+    }
 
     Column(Modifier.fillMaxSize()) {
         Header("Chats") {
@@ -626,11 +654,48 @@ private fun ChatsScreen(
             }
             TextButton(onClick = { showAdd = true }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+", fontSize = 24.sp) }
         }
+        TextField(
+            value = query,
+            onValueChange = { if (it.length <= 40) query = it },
+            placeholder = { Text("Search chats") },
+            singleLine = true,
+            trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("Clear", fontSize = 13.sp) } },
+            colors = fieldColors(),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val unreadChats = (groups.map { it.chatId } + contacts.map { it.idHex } + requests.map { it.idHex }).count { isUnread(it) }
+            val chips = listOf("all" to "All", "unread" to if (unreadChats > 0) "Unread $unreadChats" else "Unread", "groups" to "Groups", "fav" to "Favorites") +
+                lists.map { ("list:" + it.name) to it.name }
+            items(chips, key = { it.first }) { (key, label) ->
+                val on = filter == key
+                Box(
+                    Modifier.clip(RoundedCornerShape(16.dp))
+                        .background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                        .combinedClickable(
+                            onClick = { filter = key },
+                            onLongClick = { if (key.startsWith("list:")) deleteList = key.removePrefix("list:") },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text(label, fontSize = 13.sp, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            item(key = "new-list") {
+                Box(
+                    Modifier.clip(RoundedCornerShape(16.dp)).clickable { newList = true }.padding(horizontal = 12.dp, vertical = 7.dp),
+                ) { Text("+ New list", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
+            }
+        }
         LazyColumn(Modifier.fillMaxSize()) {
-            if (alerts.isNotEmpty()) {
+            if (alerts.isNotEmpty() && filter == "all" && q.isEmpty()) {
                 item { AlertsBlock(alerts.take(3), names, onDismiss = { repo.dismissAlert(it) }, onClear = { repo.clearAlerts() }) }
             }
-            if (requests.isNotEmpty()) {
+            if (shownRequests.isNotEmpty()) {
                 item {
                     Text(
                         "Message requests",
@@ -639,7 +704,7 @@ private fun ChatsScreen(
                         modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp),
                     )
                 }
-                items(requests, key = { "request-" + it.idHex }) { request ->
+                items(shownRequests, key = { "request-" + it.idHex }) { request ->
                     ContactRow(
                         Contact(request.idHex, request.name, request.pub),
                         messages[request.idHex]?.lastOrNull(),
@@ -651,33 +716,45 @@ private fun ChatsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
                 }
             }
-            if (contacts.isEmpty() && requests.isEmpty() && groups.isEmpty()) {
+            if (shownContacts.isEmpty() && shownRequests.isEmpty() && shownGroups.isEmpty()) {
                 item {
                     Text(
-                        "No contacts yet. Tap the nearby count to see who is around, or tap + and scan someone's code.",
+                        if (contacts.isEmpty() && requests.isEmpty() && groups.isEmpty()) {
+                            "No contacts yet. Tap the nearby count to see who is around, or tap + and scan someone's code."
+                        } else if (q.isNotEmpty()) {
+                            "No chats match \"$q\"."
+                        } else if (filter == "unread") {
+                            "No unread chats."
+                        } else {
+                            "Nothing here yet. Press and hold a chat to add it to Favorites or a list."
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(20.dp),
                     )
                 }
             }
-            items(groups, key = { "group-" + it.idHex }) { group ->
+            items(shownGroups, key = { "group-" + it.idHex }) { group ->
                 SwipeToDeleteRow(onDelete = { deleteGroup = group }, muted = group.chatId in mutedChats, onMute = { repo.toggleMute(group.chatId) }) {
                     ContactRow(
                         Contact(group.chatId, group.name, ByteArray(0)),
                         messages[group.chatId]?.lastOrNull(),
                         codeHint = "Group · ${group.members.size + 1} people",
                         unread = unreadCount(messages[group.chatId], readTimes[group.chatId] ?: 0L),
+                        favorite = group.chatId in favorites,
+                        onLongClick = { optionsFor = group.chatId to group.name },
                     ) { onOpenGroup(group.chatId) }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
             }
-            items(contacts, key = { it.idHex }) { contact ->
+            items(shownContacts, key = { it.idHex }) { contact ->
                 SwipeToDeleteRow(onDelete = { deleteTarget = contact }, muted = contact.idHex in mutedChats, onMute = { repo.toggleMute(contact.idHex) }) {
                     ContactRow(
                         contact,
                         messages[contact.idHex]?.lastOrNull(),
                         codeHint = if (contact.name in duplicateNames) contact.idHex.take(8) else null,
                         unread = unreadCount(messages[contact.idHex], readTimes[contact.idHex] ?: 0L),
+                        favorite = contact.idHex in favorites,
+                        onLongClick = { optionsFor = contact.idHex to contact.name },
                     ) { onOpen(contact.idHex) }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
@@ -712,6 +789,23 @@ private fun ChatsScreen(
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleteGroup = null }) { Text("Cancel") } },
+        )
+    }
+
+    optionsFor?.let { (id, title) -> ChatOptionsDialog(repo, id, title) { optionsFor = null } }
+    if (newList) NewListDialog(onCreate = { repo.createList(it) }, onDismiss = { newList = false })
+    deleteList?.let { name ->
+        AlertDialog(
+            onDismissRequest = { deleteList = null },
+            title = { Text("Delete the list $name?") },
+            text = { Text("Only the list is deleted. The chats stay.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteList = null
+                    repo.deleteList(name)
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteList = null }) { Text("Cancel") } },
         )
     }
 
@@ -940,13 +1034,22 @@ private fun BellIcon(tint: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ContactRow(contact: Contact, last: Msg?, codeHint: String? = null, unread: Int = 0, onClick: () -> Unit) {
+@OptIn(ExperimentalFoundationApi::class)
+private fun ContactRow(
+    contact: Contact,
+    last: Msg?,
+    codeHint: String? = null,
+    unread: Int = 0,
+    favorite: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(contact.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(contact.name + if (favorite) "  ★" else "", fontSize = 16.sp, fontWeight = FontWeight.Medium)
             if (codeHint != null) {
                 Text(if (codeHint.startsWith("Group")) codeHint else "Code $codeHint", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1110,10 +1213,13 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                     color = if (typers.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            var showOptions by remember { mutableStateOf(false) }
+            if (showOptions) ChatOptionsDialog(repo, contactId, contact?.name ?: "Chat") { showOptions = false }
             ChatMenu(
                 muted = mutedSet.contains(contactId),
                 onMute = { repo.toggleMute(contactId) },
                 items = listOf(
+                    "Favorite and lists" to { showOptions = true },
                     (if (isBlocked) "Unblock" else "Block") to { if (isBlocked) repo.unblock(contactId) else confirmRemove = true },
                     "Remove contact" to { confirmDeleteContact = true },
                 ),
@@ -1352,10 +1458,13 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            var showOptions by remember { mutableStateOf(false) }
+            if (showOptions) ChatOptionsDialog(repo, chatId, group?.name ?: "Group") { showOptions = false }
             ChatMenu(
                 muted = mutedSet.contains(chatId),
                 onMute = { repo.toggleMute(chatId) },
                 items = listOf(
+                    "Favorite and lists" to { showOptions = true },
                     "Members" to { showMembers = true },
                     (if (group != null && repo.isAdmin(group)) "Delete group" else "Leave group") to { confirmRemove = true },
                 ),
@@ -1858,6 +1967,75 @@ private fun RadarDialog(
 }
 
 /** Top-right of a chat: a mute toggle and a menu of the chat's other actions. */
+/** Asks for a list name. [onCreate] returns an error text, or null when the list was made. */
+@Composable
+private fun NewListDialog(onCreate: (String) -> String?, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New list") },
+        text = {
+            Column {
+                TextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 20) name = it; error = null },
+                    placeholder = { Text("For example Family") },
+                    singleLine = true,
+                    colors = fieldColors(),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val result = onCreate(name)
+                if (result == null) onDismiss() else error = result
+            }) { Text("Create") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Favourite, mute and lists for one chat. */
+@Composable
+private fun ChatOptionsDialog(repo: Repository, chatId: String, title: String, onDismiss: () -> Unit) {
+    val favorites by repo.favorites.collectAsState()
+    val lists by repo.lists.collectAsState()
+    val muted by repo.muted.collectAsState()
+    var newList by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                @Composable
+                fun option(label: String, on: Boolean, change: () -> Unit) {
+                    Row(Modifier.fillMaxWidth().clickable(onClick = change), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = on, onCheckedChange = { change() })
+                        Text(label)
+                    }
+                }
+                option("Favorite", chatId in favorites) { repo.toggleFavorite(chatId) }
+                option("Mute notifications", chatId in muted) { repo.toggleMute(chatId) }
+                if (lists.isNotEmpty()) {
+                    Text("Lists", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+                    lists.forEach { l -> option(l.name, chatId in l.ids) { repo.toggleInList(l.name, chatId) } }
+                }
+                TextButton(onClick = { newList = true }) { Text("+ New list") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+    if (newList) {
+        NewListDialog(
+            onCreate = { n -> repo.createList(n) ?: run { repo.toggleInList(n.trim(), chatId); null } },
+            onDismiss = { newList = false },
+        )
+    }
+}
+
 @Composable
 private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }

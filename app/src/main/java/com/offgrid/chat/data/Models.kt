@@ -82,3 +82,6 @@ data class SosAlert(
     val ts: Long,
     val senderName: String? = null,
 )
+
+/** A list of chats the person made, such as "Family" or "Work". */
+class ChatList(val name: String, val ids: Set<String>)

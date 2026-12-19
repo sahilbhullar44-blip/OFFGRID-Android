@@ -136,6 +136,37 @@ class Storage(private val dir: File) {
         JSONObject().also { o -> map.forEach { (fid, st) -> o.put(fid, JSONObject(st)) } }.toString(),
     )
 
+    private fun listsJson(): JSONObject = try {
+        JSONObject(read("lists.json").ifBlank { "{}" })
+    } catch (_: Exception) {
+        JSONObject()
+    }
+
+    fun loadFavorites(): Set<String> {
+        val a = listsJson().optJSONArray("fav") ?: return emptySet()
+        return (0 until a.length()).map { a.getString(it) }.toSet()
+    }
+
+    fun loadLists(): List<ChatList> {
+        val a = listsJson().optJSONArray("lists") ?: return emptyList()
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            val ids = o.getJSONArray("ids")
+            ChatList(o.getString("name"), (0 until ids.length()).map { i -> ids.getString(i) }.toSet())
+        }
+    }
+
+    fun saveLists(favorites: Set<String>, lists: List<ChatList>) = write(
+        "lists.json",
+        JSONObject()
+            .put("fav", JSONArray(favorites.toList()))
+            .put(
+                "lists",
+                JSONArray().also { arr -> lists.forEach { arr.put(JSONObject().put("name", it.name).put("ids", JSONArray(it.ids.toList()))) } },
+            )
+            .toString(),
+    )
+
     /** Names that group members told us: id to name. */
     fun loadNames(): Map<String, String> = try {
         val o = JSONObject(read("names.json").ifBlank { "{}" })

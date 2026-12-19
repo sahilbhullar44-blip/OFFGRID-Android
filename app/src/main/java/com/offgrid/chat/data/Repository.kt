@@ -126,6 +126,44 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (_muted.value.contains(chatId)) cancelNotification(chatId)
     }
 
+    private val _favorites = MutableStateFlow(storage.loadFavorites())
+    /** Chats marked as favourite (contact id or group chat id). */
+    val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
+
+    private val _lists = MutableStateFlow(storage.loadLists())
+    /** Lists the person made to sort their chats. */
+    val lists: StateFlow<List<ChatList>> = _lists.asStateFlow()
+
+    private val saveLists = Runnable { storage.saveLists(_favorites.value, _lists.value) }
+
+    fun toggleFavorite(chatId: String) {
+        _favorites.update { if (it.contains(chatId)) it - chatId else it + chatId }
+        scheduleSave(saveLists)
+    }
+
+    /** Makes a new list. Returns an error text, or null when it worked. */
+    fun createList(name: String): String? {
+        val n = name.filter { !it.isISOControl() }.trim()
+        if (n.isEmpty()) return "Give the list a name."
+        if (n.length > 20) return "Use at most 20 letters."
+        if (n.equals("All", true) || n.equals("Unread", true) || n.equals("Groups", true) || n.equals("Favorites", true) || n.equals("Favourites", true)) return "That name is already used."
+        if (_lists.value.any { it.name.equals(n, true) }) return "You already have a list with that name."
+        if (_lists.value.size >= 10) return "You can have up to 10 lists."
+        _lists.update { it + ChatList(n, emptySet()) }
+        scheduleSave(saveLists)
+        return null
+    }
+
+    fun deleteList(name: String) {
+        _lists.update { l -> l.filter { it.name != name } }
+        scheduleSave(saveLists)
+    }
+
+    fun toggleInList(name: String, chatId: String) {
+        _lists.update { l -> l.map { if (it.name == name) ChatList(name, if (chatId in it.ids) it.ids - chatId else it.ids + chatId) else it } }
+        scheduleSave(saveLists)
+    }
+
     private val _known = MutableStateFlow(storage.loadNames())
     /** Names group members told us about themselves. Shown instead of a code for people who are not contacts. */
     val knownNames: StateFlow<Map<String, String>> = _known.asStateFlow()
