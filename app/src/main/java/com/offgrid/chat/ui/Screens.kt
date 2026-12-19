@@ -2529,7 +2529,7 @@ private val guideTopics = listOf(
         listOf(
             "Chats, then the \"nearby\" count: lists phones in range that run OFFGRID. Tap a name to message them. They get a message request.",
             "Message requests: when someone not in your contacts writes to you, open the request and tap Accept or Block.",
-            "QR code: in Me, show your code. A friend taps + and Scan QR. Or use Copy my code as text and paste it in + on their phone.",
+            "QR code: in Me, show your code. A friend taps + (under the search box), Add contact, then Scan QR. Or use Copy my code as text and paste it there on their phone.",
             "Both phones need each other as contacts before they can chat after the first message request.",
         ),
     ),
