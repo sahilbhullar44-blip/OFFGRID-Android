@@ -376,7 +376,18 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     /** Sends the text of a message to another chat (a contact, or a group by its chat id). */
     fun forwardMessage(toChatId: String, text: String) {
-        if (toChatId.startsWith(Group.GROUP_PREFIX)) sendGroupMessage(toChatId, text) else sendMessage(toChatId, text)
+        if (toChatId.startsWith(Group.GROUP_PREFIX)) sendGroupMessage(toChatId, text, forwarded = true) else sendMessage(toChatId, text, forwarded = true)
+    }
+
+    /**
+     * Sends a file that is on this phone (one you received) on to another chat, as a new transfer. Returns an error text,
+     * or null when it started.
+     */
+    fun forwardFile(toChatId: String, msg: Msg): String? {
+        val path = msg.fpath ?: return "This file is not on this phone."
+        val file = File(path)
+        if (!file.exists()) return "This file is not on this phone."
+        return sendFile(toChatId, Uri.fromFile(file), nameOverride = msg.fname)
     }
 
     /** This phone's node id (hex), the key of your own reactions. */
@@ -489,18 +500,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         cancelNotification(chatId)
     }
 
-    fun sendGroupMessage(chatId: String, rawText: String) {
+    fun sendGroupMessage(chatId: String, rawText: String, forwarded: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return
         val group = _groups.value.firstOrNull { it.chatId == chatId } ?: return
         handler.post {
             val gmid = Crypto.randomBytes(Envelope.MESSAGE_ID_SIZE)
-            val plain = Envelope.encodeGroupText(Hex.decode(group.idHex), gmid, text)
+            val inner = Envelope.encodeGroupText(Hex.decode(group.idHex), gmid, text)
+            val plain = if (forwarded) Envelope.encodeForwarded(inner) else inner
             val now = System.currentTimeMillis()
             val packets = group.members.map { buildDm(it, plain, now) }
             val msgId = packets.first().idHex
             packets.forEach { ackMap[it.idHex] = msgId }
-            addMessage(Msg(msgId, chatId, text, outgoing = true, ts = now, delivered = false, gmid = Hex.encode(gmid)))
+            addMessage(Msg(msgId, chatId, text, outgoing = true, ts = now, delivered = false, gmid = Hex.encode(gmid), fwd = forwarded))
             packets.forEach { router.sendOwn(it) }
         }
     }
@@ -685,7 +697,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Offers a file to a contact in a one-to-one chat. Returns an error message, or null when the offer went out. */
-    fun sendFile(chatId: String, uri: Uri): String? {
+    fun sendFile(chatId: String, uri: Uri, nameOverride: String? = null): String? {
         val group = _groups.value.firstOrNull { it.chatId == chatId }
         val contactId = chatId
         val contact = if (group != null) null else _contacts.value.firstOrNull { it.idHex == chatId } ?: return "Contact not found."
@@ -704,6 +716,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             }
         } catch (_: Exception) {
         }
+        if (nameOverride != null) name = nameOverride
         val shownName = safeFileName(name)
         val fid = Crypto.randomBytes(Envelope.FILE_ID_SIZE)
         val fidHex = Hex.encode(fid)
@@ -1339,7 +1352,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     // ------------------------------------------------------------ sending
 
-    fun sendMessage(contactId: String, rawText: String) {
+    fun sendMessage(contactId: String, rawText: String, forwarded: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return
         val contact = _contacts.value.firstOrNull { it.idHex == contactId } ?: return
@@ -1347,10 +1360,11 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             val id = Crypto.randomBytes(Packet.ID_SIZE)
             val recipient = Hex.decode(contactId)
             val aad = Packet.aad(id, identity.id, recipient)
-            val sealed = Crypto.seal(identity.sharedKey(contact.pub), text.toByteArray(Charsets.UTF_8), aad)
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            val sealed = Crypto.seal(identity.sharedKey(contact.pub), if (forwarded) Envelope.encodeForwarded(bytes) else bytes, aad)
             val now = System.currentTimeMillis()
             val packet = Packet(PacketType.DM, TTL_DM, id, identity.id, recipient, now, sealed)
-            addMessage(Msg(Hex.encode(id), contactId, text, outgoing = true, ts = now, delivered = false))
+            addMessage(Msg(Hex.encode(id), contactId, text, outgoing = true, ts = now, delivered = false, fwd = forwarded))
             router.sendOwn(packet)
         }
     }
@@ -1481,12 +1495,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         // We can only read it if we know the sender's key: a contact, a group member, or a phone that introduced itself.
         val pub = contact?.pub ?: memberPub ?: intro?.pub ?: return false
         val plain = Crypto.open(identity.sharedKey(pub), packet.payload, packet.aad()) ?: return false
-        val body = Envelope.decode(plain) ?: return true // unreadable content: drop it and stop retries
+        val decoded = Envelope.decode(plain) ?: return true // unreadable content: drop it and stop retries
+        val fwd = decoded is Envelope.Forwarded
+        val body = if (decoded is Envelope.Forwarded) decoded.inner else decoded
         val now = System.currentTimeMillis()
         return when (body) {
             is Envelope.Text -> {
                 if (contact != null) {
-                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true))
+                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true, fwd = fwd))
                     notifyConversation(senderHex, contact.name)
                     true
                 } else if (intro == null) {
@@ -1499,7 +1515,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                         _requests.update { it + MessageRequest(intro.idHex, intro.name, intro.pub) }
                         scheduleSave(saveRequests)
                     }
-                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true))
+                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true, fwd = fwd))
                     notifyConversation(senderHex, intro.name, request = true)
                     true
                 }
@@ -1509,7 +1525,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 val group = _groups.value.firstOrNull { it.idHex == gid }
                     ?: return false // the invite may still be on its way
                 if (group.members.none { it.idHex == senderHex }) return true // not a member: ignore
-                addMessage(Msg(packet.idHex, group.chatId, body.text, outgoing = false, ts = now, delivered = true, senderId = senderHex, gmid = Hex.encode(body.messageId)))
+                addMessage(Msg(packet.idHex, group.chatId, body.text, outgoing = false, ts = now, delivered = true, senderId = senderHex, gmid = Hex.encode(body.messageId), fwd = fwd))
                 notifyConversation(group.chatId, group.name, group = true)
                 true
             }

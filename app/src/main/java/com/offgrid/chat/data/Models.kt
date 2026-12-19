@@ -38,6 +38,8 @@ data class Msg(
     val system: Boolean = false,
     /** A file offered to a group: the one-time key (hex) the receiver decrypts it with. */
     val fkey: String? = null,
+    /** A text that was forwarded from another chat. */
+    val fwd: Boolean = false,
 ) {
     /** What other phones call this message in edits, deletes and reactions. */
     val ref: String get() = gmid ?: id

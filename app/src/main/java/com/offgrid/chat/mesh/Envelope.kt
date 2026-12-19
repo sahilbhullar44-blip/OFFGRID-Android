@@ -35,6 +35,7 @@ object Envelope {
     const val FILE_REPLY: Byte = 16
     const val GROUP_FILE_OFFER: Byte = 17
     const val MEMBER_NAME: Byte = 18
+    const val FORWARDED: Byte = 19
     const val MAX_PERSON_NAME_BYTES = 96
     const val FILE_KEY_SIZE = 32
     const val FILE_ID_SIZE = 8
@@ -106,6 +107,11 @@ object Envelope {
 
     /** "My name is ...", sent to the people in a group so they see a name and not a code. */
     class MemberName(val name: String) : Body
+
+    /** A text that was forwarded from another chat. [inner] is the ordinary text or group text. */
+    class Forwarded(val inner: Body) : Body
+
+    fun encodeForwarded(inner: ByteArray): ByteArray = byteArrayOf(FORWARDED) + inner
 
     fun encodeMemberName(name: String): ByteArray =
         byteArrayOf(MEMBER_NAME) + fitUtf8(name, MAX_PERSON_NAME_BYTES).toByteArray(Charsets.UTF_8)
@@ -262,6 +268,7 @@ object Envelope {
                 if (plain.size != 1 + FILE_ID_SIZE + 1) return null
                 FileReply(plain.copyOfRange(1, 1 + FILE_ID_SIZE), plain[1 + FILE_ID_SIZE].toInt() == 1)
             }
+            FORWARDED -> decode(plain.copyOfRange(1, plain.size)).let { if (it is Text || it is GroupText) Forwarded(it) else null }
             MEMBER_NAME -> if (plain.size < 2 || plain.size > 1 + MAX_PERSON_NAME_BYTES) null else MemberName(String(plain, 1, plain.size - 1, Charsets.UTF_8))
             DECLINED -> if (plain.size != 1 + GROUP_ID_SIZE) null else Declined(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))
             REMOVED -> if (plain.size != 1 + GROUP_ID_SIZE) null else Removed(plain.copyOfRange(1, 1 + GROUP_ID_SIZE))

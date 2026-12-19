@@ -1114,6 +1114,27 @@ private fun ContactRow(
     }
 }
 
+/** A small bent arrow, the mark on forwarded messages. */
+@Composable
+private fun ForwardedIcon(color: Color) {
+    Canvas(Modifier.size(13.dp)) {
+        scale(size.width / 24f, pivot = Offset.Zero) {
+            val stroke = Stroke(width = 2.4f, cap = StrokeCap.Round)
+            val tail = Path().apply {
+                moveTo(4f, 20f)
+                cubicTo(4f, 12f, 9f, 10f, 19f, 10f)
+            }
+            val head = Path().apply {
+                moveTo(14f, 4f)
+                lineTo(20f, 10f)
+                lineTo(14f, 16f)
+            }
+            drawPath(tail, color, style = stroke)
+            drawPath(head, color, style = stroke)
+        }
+    }
+}
+
 /** A plain grey bell with a line through it, like the muted mark in WhatsApp. */
 @Composable
 private fun MutedIcon(modifier: Modifier = Modifier) {
@@ -2367,10 +2388,24 @@ private fun Bubble(
                     }
                 }
             } else {
-                Text(
-                    msg.text,
-                    color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                )
+                Column {
+                    if (msg.fwd) {
+                        val soft = (if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.65f)
+                        Row(Modifier.padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ForwardedIcon(soft)
+                            Text(
+                                " Forwarded",
+                                fontSize = 12.sp,
+                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                color = soft,
+                            )
+                        }
+                    }
+                    Text(
+                        msg.text,
+                        color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
         if (msg.reactions.isNotEmpty()) {
@@ -2490,11 +2525,12 @@ private fun MessageActionsDialog(
                     }
                     Spacer(Modifier.height(8.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    // a file has no text to copy: copy its name instead of the clip mark line
                     TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(msg.text))
+                        clipboard.setText(AnnotatedString(if (msg.fid != null) (msg.fname ?: msg.text) else msg.text))
                         onDismiss()
-                    }) { Text("Copy") }
-                    if (msg.fid == null) {
+                    }) { Text(if (msg.fid != null) "Copy file name" else "Copy") }
+                    if (msg.fid == null || (!mine && msg.fstate == FileState.DONE && msg.fpath != null)) {
                         TextButton(onClick = {
                             onDismiss()
                             onForward(msg)
@@ -2521,6 +2557,12 @@ private fun ForwardDialog(repo: Repository, msg: Msg, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val contacts by repo.contacts.collectAsState()
     val groups by repo.groups.collectAsState()
+    // A file goes as a new transfer; a text goes as a message with the Forwarded mark.
+    fun pick(chatId: String): String {
+        if (msg.fid != null) return repo.forwardFile(chatId, msg) ?: "Sending the file in the background"
+        repo.forwardMessage(chatId, msg.text)
+        return "Forwarded"
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Forward to") },
@@ -2531,8 +2573,7 @@ private fun ForwardDialog(repo: Repository, msg: Msg, onDismiss: () -> Unit) {
                     Text(
                         g.name + "  ·  group",
                         modifier = Modifier.fillMaxWidth().clickable {
-                            repo.forwardMessage(g.chatId, msg.text)
-                            Toast.makeText(context, "Forwarded", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, pick(g.chatId), Toast.LENGTH_SHORT).show()
                             onDismiss()
                         }.padding(vertical = 12.dp),
                     )
@@ -2541,8 +2582,7 @@ private fun ForwardDialog(repo: Repository, msg: Msg, onDismiss: () -> Unit) {
                     Text(
                         c.name,
                         modifier = Modifier.fillMaxWidth().clickable {
-                            repo.forwardMessage(c.idHex, msg.text)
-                            Toast.makeText(context, "Forwarded", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, pick(c.idHex), Toast.LENGTH_SHORT).show()
                             onDismiss()
                         }.padding(vertical = 12.dp),
                     )
@@ -2625,7 +2665,7 @@ private val guideTopics = listOf(
         listOf(
             "Press and hold a message to open its menu.",
             "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",
-            "Copy: copies the text. Forward: sends a copy to another contact or group.",
+            "Copy: copies the text (for a file, its name). Forward: sends a copy to another contact or group, marked Forwarded with a small arrow. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to the other chat. A file you sent yourself cannot be forwarded from here.",
             "Edit: change your own message. Shows an edited tag. Works for 24 hours.",
             "Delete for everyone: removes your own message for both of you and shows This message was deleted. Works for 24 hours.",
             "Delete for me: removes a message only on your phone.",
