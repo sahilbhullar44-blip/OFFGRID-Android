@@ -84,7 +84,7 @@ object Envelope {
         return byteArrayOf(GROUP_FILE_OFFER) + groupId + fileId + sizeBytes + key + fitUtf8(name, MAX_FILE_NAME_BYTES).toByteArray(Charsets.UTF_8)
     }
 
-    /** Answer to a [FileOffer].
+    /** Answer to a [FileOffer]. */
     class FileReply(val fileId: ByteArray, val accept: Boolean) : Body
 
     fun encodeFileOffer(fileId: ByteArray, size: Long, name: String): ByteArray {
