@@ -1500,6 +1500,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val body = if (decoded is Envelope.Forwarded) decoded.inner else decoded
         val now = System.currentTimeMillis()
         return when (body) {
+            is Envelope.Forwarded -> true // already unwrapped above
             is Envelope.Text -> {
                 if (contact != null) {
                     addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true, fwd = fwd))
