@@ -33,6 +33,8 @@ object Envelope {
     const val DECLINED: Byte = 14
     const val FILE_OFFER: Byte = 15
     const val FILE_REPLY: Byte = 16
+    const val GROUP_FILE_OFFER: Byte = 17
+    const val FILE_KEY_SIZE = 32
     const val FILE_ID_SIZE = 8
     const val MAX_FILE_NAME_BYTES = 100
     const val MAX_SEEN_REFS = 30
@@ -72,7 +74,17 @@ object Envelope {
     /** "I want to send you this file" (one-to-one chats only). The file itself goes over Nearby Connections. */
     class FileOffer(val fileId: ByteArray, val size: Long, val name: String) : Body
 
-    /** Answer to a [FileOffer]. */
+    /** A file offered to a group member. [key] is the one-time key the file is encrypted with, handed to each member inside their own encrypted DM. */
+    class GroupFileOffer(val groupId: ByteArray, val fileId: ByteArray, val size: Long, val key: ByteArray, val name: String) : Body
+
+    fun encodeGroupFileOffer(groupId: ByteArray, fileId: ByteArray, size: Long, key: ByteArray, name: String): ByteArray {
+        require(groupId.size == GROUP_ID_SIZE && fileId.size == FILE_ID_SIZE && key.size == FILE_KEY_SIZE && size >= 0)
+        val sizeBytes = ByteArray(8)
+        for (i in 0 until 8) sizeBytes[i] = (size shr (56 - 8 * i)).toByte()
+        return byteArrayOf(GROUP_FILE_OFFER) + groupId + fileId + sizeBytes + key + fitUtf8(name, MAX_FILE_NAME_BYTES).toByteArray(Charsets.UTF_8)
+    }
+
+    /** Answer to a [FileOffer].
     class FileReply(val fileId: ByteArray, val accept: Boolean) : Body
 
     fun encodeFileOffer(fileId: ByteArray, size: Long, name: String): ByteArray {
@@ -222,6 +234,21 @@ object Envelope {
                 for (i in 0 until 8) size = (size shl 8) or (plain[1 + FILE_ID_SIZE + i].toLong() and 0xff)
                 if (size < 0) return null
                 FileOffer(plain.copyOfRange(1, 1 + FILE_ID_SIZE), size, String(plain, head, plain.size - head, Charsets.UTF_8))
+            }
+            GROUP_FILE_OFFER -> {
+                val head = 1 + GROUP_ID_SIZE + FILE_ID_SIZE + 8 + FILE_KEY_SIZE
+                if (plain.size <= head || plain.size > head + MAX_FILE_NAME_BYTES) return null
+                var size = 0L
+                val sizeAt = 1 + GROUP_ID_SIZE + FILE_ID_SIZE
+                for (i in 0 until 8) size = (size shl 8) or (plain[sizeAt + i].toLong() and 0xff)
+                if (size < 0) return null
+                GroupFileOffer(
+                    plain.copyOfRange(1, 1 + GROUP_ID_SIZE),
+                    plain.copyOfRange(1 + GROUP_ID_SIZE, sizeAt),
+                    size,
+                    plain.copyOfRange(sizeAt + 8, head),
+                    String(plain, head, plain.size - head, Charsets.UTF_8),
+                )
             }
             FILE_REPLY -> {
                 if (plain.size != 1 + FILE_ID_SIZE + 1) return null

@@ -1297,6 +1297,17 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     var editing by remember { mutableStateOf<Msg?>(null) }
     var forwarding by remember { mutableStateOf<Msg?>(null) }
     val toastContext = LocalContext.current
+    val withWifiPermission = rememberNearbyWifiPermission()
+    val fileScope = rememberCoroutineScope()
+    val fileInfo by repo.fileInfo.collectAsState()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            fileScope.launch {
+                val error = withContext(Dispatchers.IO) { repo.sendFile(chatId, uri) }
+                if (error != null) Toast.makeText(toastContext, error, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     var confirmRemove by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
     val mutedSet by repo.muted.collectAsState()
@@ -1354,7 +1365,29 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages.asReversed(), key = { it.id }) { Bubble(it, senderName = repo.nameOf(it.senderId), onLongPress = { m -> selected = m }) }
+            items(messages.asReversed(), key = { it.id }) {
+                Bubble(
+                    it,
+                    senderName = repo.nameOf(it.senderId),
+                    onLongPress = { m -> selected = m },
+                    progress = it.fid?.let { f -> fileProgress[f] },
+                    thumbPath = it.fid?.let { f -> repo.thumbFile(f).absolutePath },
+                    detail = it.fid?.let { f -> fileInfo[f] },
+                    onFile = { m, action ->
+                        val fid = m.fid
+                        if (fid != null) {
+                            when (action) {
+                                "accept" -> withWifiPermission {
+                                    repo.answerFile(fid, true)?.let { e -> Toast.makeText(toastContext, e, Toast.LENGTH_LONG).show() }
+                                }
+                                "decline" -> repo.answerFile(fid, false)
+                                "cancel" -> repo.cancelFile(fid)
+                                "open" -> openReceivedFile(toastContext, m)
+                            }
+                        }
+                    },
+                )
+            }
         }
         if (bytes > 120) {
             Text(
@@ -1374,6 +1407,12 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
             }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (editing == null) {
+                TextButton(
+                    onClick = { withWifiPermission { picker.launch("*/*") } },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("\uD83D\uDCCE", fontSize = 20.sp) }
+            }
             TextField(
                 value = text,
                 onValueChange = {
@@ -1403,6 +1442,21 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     }
 
     if (showMembers && group != null) MembersDialog(repo, group, onDismiss = { showMembers = false })
+
+    messages.lastOrNull { FileState.inFlight(it.fstate) }?.let { active ->
+        val fid = active.fid
+        if (fid != null) {
+            RadarDialog(
+                name = if (active.outgoing) group?.name.orEmpty() else repo.nameOf(active.senderId),
+                sending = active.outgoing,
+                group = active.outgoing,
+                state = active.fstate,
+                progress = fileProgress[fid],
+                detail = fileInfo[fid],
+                onCancel = { repo.cancelFile(fid) },
+            )
+        }
+    }
 
     selected?.let { m ->
         MessageActionsDialog(
@@ -1731,7 +1785,15 @@ private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
  * The transfer itself runs in the background; closing this with Cancel stops it.
  */
 @Composable
-private fun RadarDialog(name: String, sending: Boolean, state: String?, progress: Int?, onCancel: () -> Unit) {
+private fun RadarDialog(
+    name: String,
+    sending: Boolean,
+    state: String?,
+    progress: Int?,
+    onCancel: () -> Unit,
+    group: Boolean = false,
+    detail: String? = null,
+) {
     val transition = rememberInfiniteTransition(label = "radar")
     val sweep by transition.animateFloat(
         initialValue = 0f,
@@ -1746,7 +1808,7 @@ private fun RadarDialog(name: String, sending: Boolean, state: String?, progress
         label = "pulse",
     )
     val color = MaterialTheme.colorScheme.primary
-    val moving = progress != null && state != FileState.WAITING
+    val moving = (progress != null || (group && state == FileState.SENDING)) && state != FileState.WAITING
     Dialog(onDismissRequest = {}) {
         Column(
             Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface).padding(24.dp),
@@ -1772,9 +1834,9 @@ private fun RadarDialog(name: String, sending: Boolean, state: String?, progress
             Spacer(Modifier.height(16.dp))
             Text(
                 when {
-                    moving && sending -> "Sending to $name"
+                    moving && sending -> if (group) "Sending to $name" else "Sending to $name"
                     moving -> "Receiving from $name"
-                    state == FileState.WAITING -> "Looking for $name…"
+                    state == FileState.WAITING -> if (group) "Waiting for members of $name…" else "Looking for $name…"
                     else -> "Connecting to $name…"
                 },
                 fontSize = 17.sp,
@@ -1782,7 +1844,7 @@ private fun RadarDialog(name: String, sending: Boolean, state: String?, progress
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                if (moving) "$progress%" else "Keep both phones close. It keeps searching until you cancel.",
+                if (detail != null) detail else if (moving) "$progress%" else "Keep both phones close. It keeps searching until you cancel.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
             )
@@ -1963,6 +2025,7 @@ private fun Bubble(
     onFile: ((Msg, String) -> Unit)? = null,
     progress: Int? = null,
     thumbPath: String? = null,
+    detail: String? = null,
 ) {
     if (msg.system) {
         Text(
@@ -2050,10 +2113,10 @@ private fun Bubble(
         if (msg.fid != null && !msg.deleted && onFile != null) {
             val label = when (msg.fstate) {
                 FileState.OFFER -> "Wants to send you this file"
-                FileState.WAITING -> "Waiting for them to accept…"
-                FileState.SENDING -> "Sending" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
+                FileState.WAITING -> if (detail != null) "Waiting for members · $detail" else "Waiting for them to accept…"
+                FileState.SENDING -> if (detail != null) "Sending to members · $detail" else "Sending" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
                 FileState.RECEIVING -> "Receiving" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
-                FileState.DONE -> if (outgoing) "Sent" else "Received"
+                FileState.DONE -> if (outgoing) (detail ?: "Sent") else "Received"
                 FileState.DECLINED -> "Declined"
                 else -> "Failed. Try again with both phones close."
             }
@@ -2292,7 +2355,7 @@ private val guideTopics = listOf(
             "The file goes straight between the two phones over Wi-Fi Direct, encrypted, with no internet. Bluetooth is only used to find each other.",
             "When it is done, the receiver taps Open. A received file is kept inside the app. Delete for me removes it.",
             "You need enough free space: the sender needs room for a temporary encrypted copy, the receiver for two copies while it unpacks.",
-            "Files work in one-to-one chats only for now, and only with contacts. A transfer fails if the phones move apart or the app is closed. Just send it again.",
+            "Files work with contacts and in groups. A transfer fails if the phones move apart or the app is closed. Just send it again.",
             "Needs Google Play services on both phones.",
         ),
     ),
@@ -2315,7 +2378,7 @@ private val guideTopics = listOf(
             "In a group, a name appears above each incoming message. Delivered means at least one member received it. Blue ticks mean at least one member saw it.",
             "React, edit, delete and forward work in groups too.",
             "If someone has blocked you, you cannot add them to a group: you get a message saying they cannot be added, and they are taken off the list.",
-            "Files cannot be sent to a group yet.",
+            "Send a file to a group with the paperclip too. Every member taps Accept on their own phone and gets it directly from you, so keep them close. The status shows how many received it. Cancel stops it for everyone still waiting.",
         ),
     ),
     GuideTopic(

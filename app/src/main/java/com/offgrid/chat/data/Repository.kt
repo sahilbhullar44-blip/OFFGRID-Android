@@ -484,6 +484,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             _fileProgress.update { it + (fileId to percent) }
         }
 
+        override fun onMemberSent(fileId: String, memberId: String) {
+            handler.post { groupFileMember(fileId, memberId, "done") }
+        }
+
+        override fun onMemberFailed(fileId: String, memberId: String) {
+            handler.post { groupFileMember(fileId, memberId, "failed") }
+        }
+
         override fun onFailed(fileId: String) {
             handler.post {
                 clearProgress(fileId)
@@ -518,8 +526,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private fun safeFileName(raw: String): String =
         raw.filter { !it.isISOControl() && it != '/' && it != '\\' }.trim().ifEmpty { "file" }
 
-    private fun sendEphemeralTo(contact: Contact, plain: ByteArray) {
-        router.sendEphemeral(buildDm(GroupMember(contact.idHex, contact.pub), plain, System.currentTimeMillis(), ttl = 1))
+    private fun sendEphemeralTo(contact: Contact, plain: ByteArray) = sendEphemeralToMember(GroupMember(contact.idHex, contact.pub), plain)
+
+    private fun sendEphemeralToMember(to: GroupMember, plain: ByteArray) {
+        router.sendEphemeral(buildDm(to, plain, System.currentTimeMillis(), ttl = 1))
     }
 
     /** Small preview picture of a file (photo, video frame or first PDF page), kept next to the app data. */
@@ -604,9 +614,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Offers a file to a contact in a one-to-one chat. Returns an error message, or null when the offer went out. */
-    fun sendFile(contactId: String, uri: Uri): String? {
-        val contact = _contacts.value.firstOrNull { it.idHex == contactId } ?: return "Contact not found."
-        if (_blocked.value.containsKey(contactId)) return "You blocked this person."
+    fun sendFile(chatId: String, uri: Uri): String? {
+        val group = _groups.value.firstOrNull { it.chatId == chatId }
+        val contactId = chatId
+        val contact = if (group != null) null else _contacts.value.firstOrNull { it.idHex == chatId } ?: return "Contact not found."
+        if (contact != null && _blocked.value.containsKey(contactId)) return "You blocked this person."
+        if (group != null && group.members.all { _blocked.value.containsKey(it.idHex) }) return "Nobody in this group can receive files."
         var name = "file"
         var size = -1L
         try {
@@ -624,8 +637,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val fid = Crypto.randomBytes(Envelope.FILE_ID_SIZE)
         val fidHex = Hex.encode(fid)
         if (size > 0 && app.cacheDir.usableSpace < size + size / 1000 * 2 + SPACE_MARGIN) return "Not enough free space on this phone."
-        val key = identity.sharedKey(contact.pub)
-        val base = Packet.aad(fid, identity.id, Hex.decode(contactId))
+        // One-to-one: the key two people share. Group: a one-time key, given to each member inside their own encrypted DM.
+        val groupKey = if (group != null) Crypto.randomBytes(Envelope.FILE_KEY_SIZE) else null
+        val key = groupKey ?: identity.sharedKey(contact!!.pub)
+        val base = Packet.aad(fid, identity.id, if (group != null) Hex.decode(group.idHex) else Hex.decode(contactId))
         var total = 0L
         try {
             val input = app.contentResolver.openInputStream(uri) ?: return "Could not read that file."
@@ -654,21 +669,93 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         makeThumb(fidHex, shownName, uri, null)
         addMessage(
             Msg(
-                fidHex, contactId, "\uD83D\uDCCE $shownName", outgoing = true, ts = System.currentTimeMillis(), delivered = false,
+                fidHex, chatId, "\uD83D\uDCCE $shownName", outgoing = true, ts = System.currentTimeMillis(), delivered = false,
                 fid = fidHex, fname = shownName, fsize = plainSize, fstate = FileState.WAITING,
             ),
         )
-        // The offer only reaches phones in range right now, so keep offering until they answer or the wait is over.
-        val offer = Envelope.encodeFileOffer(fid, plainSize, shownName)
-        handler.post { sendEphemeralTo(contact, offer) }
-        repeatWhile(RESEND_MS, OFFER_WAIT_MS, { findFile(fidHex)?.fstate == FileState.WAITING }) { sendEphemeralTo(contact, offer) }
-        handler.postDelayed({
-            if (findFile(fidHex)?.fstate == FileState.WAITING) {
-                setFileState(fidHex, FileState.FAILED)
-                outFile(fidHex).delete()
-            }
-        }, OFFER_WAIT_MS)
+        if (group != null && groupKey != null) {
+            handler.post { startGroupOffers(group, fid, fidHex, plainSize, groupKey, shownName) }
+        } else if (contact != null) {
+            // The offer only reaches phones in range right now, so keep offering until they answer or the wait is over.
+            val offer = Envelope.encodeFileOffer(fid, plainSize, shownName)
+            handler.post { sendEphemeralTo(contact, offer) }
+            repeatWhile(RESEND_MS, OFFER_WAIT_MS, { findFile(fidHex)?.fstate == FileState.WAITING }) { sendEphemeralTo(contact, offer) }
+            handler.postDelayed({
+                if (findFile(fidHex)?.fstate == FileState.WAITING) {
+                    setFileState(fidHex, FileState.FAILED)
+                    outFile(fidHex).delete()
+                }
+            }, OFFER_WAIT_MS)
+        }
         return null
+    }
+
+    // ---- group files: one encrypted copy, offered to every member, sent to each member that accepts
+
+    private class GroupFile(val chatId: String, val status: HashMap<String, String>) {
+        var advertising = false
+    }
+
+    private val groupFiles = HashMap<String, GroupFile>()
+    private val _fileInfo = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** File id to a short status for group files we are sending, such as "2 of 3 received". */
+    val fileInfo: StateFlow<Map<String, String>> = _fileInfo.asStateFlow()
+
+    private fun groupFileInfo(fid: String, gf: GroupFile) {
+        val done = gf.status.values.count { it == "done" }
+        val declined = gf.status.values.count { it == "declined" || it == "failed" }
+        val text = "$done of ${gf.status.size} received" + if (declined > 0) ", $declined declined" else ""
+        _fileInfo.update { it + (fid to text) }
+    }
+
+    /** Engine thread. */
+    private fun startGroupOffers(group: Group, fid: ByteArray, fidHex: String, size: Long, key: ByteArray, name: String) {
+        val members = group.members.filter { !_blocked.value.containsKey(it.idHex) }
+        val gf = GroupFile(group.chatId, HashMap(members.associate { it.idHex to "pending" }))
+        groupFiles[fidHex] = gf
+        groupFileInfo(fidHex, gf)
+        val gid = Hex.decode(group.idHex)
+        val offer = Envelope.encodeGroupFileOffer(gid, fid, size, key, name)
+        fun offerAll() = members.filter { gf.status[it.idHex] == "pending" }.forEach { sendEphemeralToMember(it, offer) }
+        offerAll()
+        repeatWhile(RESEND_MS, OFFER_WAIT_MS, { groupFiles[fidHex] === gf && gf.status.values.any { it == "pending" } }) { offerAll() }
+        handler.postDelayed({ if (groupFiles[fidHex] === gf) finishGroupFile(fidHex) }, OFFER_WAIT_MS)
+    }
+
+    /** Engine thread. A member answered or finished: update, and finish the whole send once nobody is left to serve. */
+    private fun groupFileMember(fid: String, memberId: String, status: String) {
+        val gf = groupFiles[fid] ?: return
+        if (!gf.status.containsKey(memberId)) return
+        if (gf.status[memberId] == "done") return
+        gf.status[memberId] = status
+        groupFileInfo(fid, gf)
+        if (status == "accepted" && !gf.advertising) {
+            gf.advertising = true
+            setFileState(fid, FileState.SENDING)
+            mainHandler.post { fileTransfer.sendMulti(fid, outFile(fid)) }
+        }
+        if (gf.status.values.none { it == "pending" || it == "accepted" }) finishGroupFile(fid)
+    }
+
+    private fun finishGroupFile(fid: String) {
+        val gf = groupFiles.remove(fid) ?: return
+        mainHandler.post { fileTransfer.stopMulti() }
+        val anyDone = gf.status.values.any { it == "done" }
+        val allDeclined = gf.status.values.all { it == "declined" }
+        setFileState(fid, if (anyDone) FileState.DONE else if (allDeclined) FileState.DECLINED else FileState.FAILED)
+        outFile(fid).delete()
+        // leave the final "2 of 3 received" in place; drop it only if nothing was sent
+        if (!anyDone) _fileInfo.update { it - fid }
+    }
+
+    /** Who a file message came from or goes to, for replies: a contact, or the author inside a group. */
+    private fun peerFor(m: Msg): GroupMember? {
+        val group = _groups.value.firstOrNull { it.chatId == m.contactId }
+        return if (group != null) {
+            group.members.firstOrNull { it.idHex == m.senderId }
+        } else {
+            _contacts.value.firstOrNull { it.idHex == m.contactId }?.let { GroupMember(it.idHex, it.pub) }
+        }
     }
 
     /** Runs [action] every [everyMs] while [cond] holds, for at most [forMs]. Engine thread. */
@@ -689,20 +776,22 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     fun answerFile(fid: String, accept: Boolean): String? {
         val m = findFile(fid) ?: return null
         if (m.outgoing || m.fstate != FileState.OFFER) return null
-        val contact = _contacts.value.firstOrNull { it.idHex == m.contactId } ?: return null
+        val peer = peerFor(m) ?: return null
+        val inGroup = m.fkey != null
         // the encrypted copy and the final file are both on the phone for a moment
         if (accept && app.filesDir.usableSpace < m.fsize * 2 + SPACE_MARGIN) return "Not enough free space for this file."
         setFileState(fid, if (accept) FileState.RECEIVING else FileState.DECLINED)
         val reply = Envelope.encodeFileReply(Hex.decode(fid), accept)
-        handler.post { sendEphemeralTo(contact, reply) }
+        handler.post { sendEphemeralToMember(peer, reply) }
         if (accept) {
             repeatWhile(RESEND_MS, OFFER_WAIT_MS, { findFile(fid)?.fstate == FileState.RECEIVING && !_fileProgress.value.containsKey(fid) }) {
-                sendEphemeralTo(contact, reply)
+                sendEphemeralToMember(peer, reply)
             }
         } else {
-            handler.postDelayed({ sendEphemeralTo(contact, reply) }, 1500)
+            handler.postDelayed({ sendEphemeralToMember(peer, reply) }, 1500)
         }
-        if (accept) mainHandler.post { fileTransfer.receive(fid, _name.value) }
+        // in a group the sender serves several members, so each connects under its own node id
+        if (accept) mainHandler.post { fileTransfer.receive(fid, if (inGroup) identity.idHex else _name.value, multi = inGroup) }
         return null
     }
 
@@ -714,11 +803,22 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         outFile(fid).delete()
         clearProgress(fid)
         mainHandler.post { fileTransfer.cancel(fid) }
-        // tell the other phone, so it stops waiting too (a "no" reply means cancelled)
-        _contacts.value.firstOrNull { it.idHex == m.contactId }?.let { contact ->
-            val no = Envelope.encodeFileReply(Hex.decode(fid), false)
-            handler.post { sendEphemeralTo(contact, no) }
-            handler.postDelayed({ sendEphemeralTo(contact, no) }, 1500)
+        // tell the other phone(s), so they stop waiting too (a "no" reply means cancelled)
+        val no = Envelope.encodeFileReply(Hex.decode(fid), false)
+        val group = _groups.value.firstOrNull { it.chatId == m.contactId }
+        if (group != null && m.outgoing) {
+            handler.post {
+                val gf = groupFiles[fid]
+                val waiting = group.members.filter { gf == null || gf.status[it.idHex].let { s -> s == "pending" || s == "accepted" } }
+                waiting.forEach { sendEphemeralToMember(it, no) }
+                finishGroupFile(fid)
+                setFileState(fid, FileState.FAILED)
+            }
+        } else {
+            peerFor(m)?.let { peer ->
+                handler.post { sendEphemeralToMember(peer, no) }
+                handler.postDelayed({ sendEphemeralToMember(peer, no) }, 1500)
+            }
         }
     }
 
@@ -738,9 +838,17 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     private fun decryptReceived(fid: String, encrypted: File): Boolean {
         val m = findFile(fid) ?: return false
-        val contact = _contacts.value.firstOrNull { it.idHex == m.contactId } ?: return false
-        val key = identity.sharedKey(contact.pub)
-        val base = Packet.aad(Hex.decode(fid), Hex.decode(m.contactId), identity.id)
+        val key: ByteArray
+        val base: ByteArray
+        if (m.fkey != null) {
+            // group file: the one-time key from the offer; bound to the author and the group
+            key = Hex.decode(m.fkey)
+            base = Packet.aad(Hex.decode(fid), Hex.decode(m.senderId ?: return false), Hex.decode(m.contactId.removePrefix(Group.GROUP_PREFIX)))
+        } else {
+            val contact = _contacts.value.firstOrNull { it.idHex == m.contactId } ?: return false
+            key = identity.sharedKey(contact.pub)
+            base = Packet.aad(Hex.decode(fid), Hex.decode(m.contactId), identity.id)
+        }
         val dir = File(app.filesDir, "received").apply { mkdirs() }
         val target = File(dir, fid + "_" + (m.fname ?: "file"))
         var total = 0L
@@ -1251,9 +1359,37 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 notifyConversation(senderHex, contact.name)
                 true
             }
+            is Envelope.GroupFileOffer -> {
+                val gid = Hex.encode(body.groupId)
+                val group = _groups.value.firstOrNull { it.idHex == gid && it.members.any { m -> m.idHex == senderHex } } ?: return true
+                if (body.size <= 0) return true
+                val fidHex = Hex.encode(body.fileId)
+                val shown = safeFileName(body.name)
+                addMessage(
+                    Msg(
+                        fidHex, group.chatId, "\uD83D\uDCCE $shown", outgoing = false, ts = now, delivered = true, senderId = senderHex,
+                        fid = fidHex, fname = shown, fsize = body.size, fstate = FileState.OFFER, fkey = Hex.encode(body.key),
+                    ),
+                )
+                notifyConversation(group.chatId, group.name, group = true)
+                true
+            }
             is Envelope.FileReply -> {
                 val fidHex = Hex.encode(body.fileId)
                 val m = findFile(fidHex)
+                if (m != null && m.outgoing && m.contactId.startsWith(Group.GROUP_PREFIX)) {
+                    // a group member answering our offer
+                    groupFileMember(fidHex, senderHex, if (body.accept) "accepted" else "declined")
+                    return true
+                }
+                if (m != null && !m.outgoing && m.fkey != null && m.senderId == senderHex && !body.accept &&
+                    (m.fstate == FileState.OFFER || m.fstate == FileState.RECEIVING)
+                ) {
+                    setFileState(fidHex, FileState.FAILED)
+                    clearProgress(fidHex)
+                    mainHandler.post { fileTransfer.cancel(fidHex) }
+                    return true
+                }
                 if (m != null && !m.outgoing && m.contactId == senderHex && !body.accept &&
                     (m.fstate == FileState.OFFER || m.fstate == FileState.RECEIVING)
                 ) {

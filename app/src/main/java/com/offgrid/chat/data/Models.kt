@@ -36,6 +36,8 @@ data class Msg(
     val fpath: String? = null,
     /** A line the app wrote into a group chat, such as "Amit left". Centered, never counted as unread. */
     val system: Boolean = false,
+    /** A file offered to a group: the one-time key (hex) the receiver decrypts it with. */
+    val fkey: String? = null,
 ) {
     /** What other phones call this message in edits, deletes and reactions. */
     val ref: String get() = gmid ?: id

@@ -37,6 +37,11 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         /** 0..100 while bytes are moving. */
         fun onProgress(fileId: String, percent: Int)
 
+        /** Group file, sender side: one member has the whole file / their transfer broke. */
+        fun onMemberSent(fileId: String, memberId: String)
+
+        fun onMemberFailed(fileId: String, memberId: String)
+
         fun onFailed(fileId: String)
     }
 
@@ -135,7 +140,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     }
 
     /** Receiver: find the sender and take the file. */
-    fun receive(fileId: String, myName: String) {
+    fun receive(fileId: String, myName: String, multi: Boolean = false) {
         arm(fileId, SEARCH_MS)
         var payloadId = -1L
         var payload: Payload? = null
@@ -183,7 +188,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
             override fun onEndpointLost(endpointId: String) {}
         }
-        val options = DiscoveryOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()
+        val options = DiscoveryOptions.Builder().setStrategy(if (multi) Strategy.P2P_STAR else Strategy.P2P_POINT_TO_POINT).build()
         client.startDiscovery(SERVICE_ID, discovery, options).addOnFailureListener { fail(fileId) }
     }
 
@@ -216,6 +221,51 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
             }
         }.start()
     }
+
+    /**
+     * Group file, sender side: stay visible and send the same (already encrypted) file to every member that connects,
+     * one connection each. Members are told apart by the name they connect with, which is their node id. Runs until
+     * [stopMulti]; the caller owns the timeout.
+     */
+    fun sendMulti(fileId: String, encrypted: File) {
+        val memberOfEndpoint = HashMap<String, String>()
+        val memberOfPayload = HashMap<Long, String>()
+        val payloadCallback = object : PayloadCallback() {
+            override fun onPayloadReceived(endpointId: String, payload: Payload) {}
+
+            override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
+                val member = memberOfPayload[update.payloadId] ?: return
+                when (update.status) {
+                    PayloadTransferUpdate.Status.SUCCESS -> listener.onMemberSent(fileId, member)
+                    PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> listener.onMemberFailed(fileId, member)
+                    else -> Unit
+                }
+            }
+        }
+        val callbacks = object : ConnectionLifecycleCallback() {
+            override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+                memberOfEndpoint[endpointId] = info.endpointName
+                client.acceptConnection(endpointId, payloadCallback)
+            }
+
+            override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
+                val member = memberOfEndpoint[endpointId] ?: return
+                if (result.status.isSuccess) {
+                    val payload = Payload.fromFile(encrypted)
+                    memberOfPayload[payload.id] = member
+                    client.sendPayload(endpointId, payload)
+                } else {
+                    listener.onMemberFailed(fileId, member)
+                }
+            }
+
+            override fun onDisconnected(endpointId: String) {}
+        }
+        val options = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_STAR).build()
+        client.startAdvertising(fileId, SERVICE_ID, callbacks, options)
+    }
+
+    fun stopMulti() = stopAll()
 
     fun cancel(fileId: String) = fail(fileId)
 
