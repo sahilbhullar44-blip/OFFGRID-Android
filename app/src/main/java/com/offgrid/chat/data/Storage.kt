@@ -120,6 +120,22 @@ class Storage(private val dir: File) {
         JSONArray().also { arr -> ids.forEach { arr.put(JSONObject().put("id", it)) } }.toString(),
     )
 
+    /** Group files we are still offering: file id to (member id to status). */
+    fun loadGroupFiles(): Map<String, Map<String, String>> = try {
+        val o = JSONObject(read("groupfiles.json").ifBlank { "{}" })
+        o.keys().asSequence().associateWith { fid ->
+            val m = o.getJSONObject(fid)
+            m.keys().asSequence().associateWith { m.getString(it) }
+        }
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
+    fun saveGroupFiles(map: Map<String, Map<String, String>>) = write(
+        "groupfiles.json",
+        JSONObject().also { o -> map.forEach { (fid, st) -> o.put(fid, JSONObject(st)) } }.toString(),
+    )
+
     fun loadMessages(): List<Msg> = parse("messages.json") { o ->
         Msg(
             o.getString("id"), o.getString("c"), o.getString("t"),
@@ -133,7 +149,8 @@ class Storage(private val dir: File) {
             fname = if (o.has("fn")) o.getString("fn") else null,
             fsize = o.optLong("fz", 0),
             // a transfer that was running when the app stopped is over
-            fstate = if (o.has("fs")) o.getString("fs").let { if (FileState.inFlight(it)) FileState.FAILED else it } else null,
+            // a transfer that was running is over, but a file we are still offering stays on offer and is picked up again
+            fstate = if (o.has("fs")) o.getString("fs").let { if (FileState.inFlight(it)) (if (o.getBoolean("o")) FileState.WAITING else FileState.FAILED) else it } else null,
             fpath = if (o.has("fp")) o.getString("fp") else null,
             system = o.optBoolean("sy", false),
             fkey = if (o.has("fk")) o.getString("fk") else null,

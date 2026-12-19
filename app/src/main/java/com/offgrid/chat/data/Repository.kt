@@ -683,6 +683,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             Msg(
                 fidHex, chatId, "\uD83D\uDCCE $shownName", outgoing = true, ts = System.currentTimeMillis(), delivered = false,
                 fid = fidHex, fname = shownName, fsize = plainSize, fstate = FileState.WAITING,
+                fkey = groupKey?.let { Hex.encode(it) },
             ),
         )
         if (group != null && groupKey != null) {
@@ -697,17 +698,37 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
      * The offer only reaches phones in range right now, so keep offering (quietly, in the background) until they answer
      * or a day has passed. The file stays ready on this phone meanwhile.
      */
-    private fun keepOffering(m: Msg, contact: Contact) {
+    private fun keepOffering(m: Msg, contact: Contact, keepMs: Long = FILE_KEEP_MS) {
         val fidHex = m.fid ?: return
         val offer = Envelope.encodeFileOffer(Hex.decode(fidHex), m.fsize, m.fname ?: "file")
         handler.post { sendEphemeralTo(contact, offer) }
-        repeatWhile(RESEND_MS, FILE_KEEP_MS, { findFile(fidHex)?.fstate == FileState.WAITING }) { sendEphemeralTo(contact, offer) }
+        repeatWhile(RESEND_MS, keepMs, { findFile(fidHex)?.fstate == FileState.WAITING }) { sendEphemeralTo(contact, offer) }
         handler.postDelayed({
             if (findFile(fidHex)?.fstate == FileState.WAITING) {
                 setFileState(fidHex, FileState.FAILED)
                 outFile(fidHex).delete()
             }
-        }, FILE_KEEP_MS)
+        }, keepMs)
+    }
+
+    /** After a restart: files we were still offering go back on offer, so swiping the app away does not lose them. */
+    private fun resumeFiles() {
+        val saved = storage.loadGroupFiles()
+        val now = System.currentTimeMillis()
+        _messages.value.values.flatten().filter { it.outgoing && it.fid != null && it.fstate == FileState.WAITING }.forEach { m ->
+            val fid = m.fid ?: return@forEach
+            val left = FILE_KEEP_MS - (now - m.ts)
+            val group = _groups.value.firstOrNull { it.chatId == m.contactId }
+            val contact = _contacts.value.firstOrNull { it.idHex == m.contactId }
+            if (left <= 0 || !outFile(fid).exists() || (group == null && contact == null)) {
+                setFileState(fid, FileState.FAILED)
+                outFile(fid).delete()
+            } else if (group != null && m.fkey != null) {
+                startGroupOffers(group, Hex.decode(fid), fid, m.fsize, Hex.decode(m.fkey), m.fname ?: "file", saved[fid], left)
+            } else if (contact != null) {
+                keepOffering(m, contact, left)
+            }
+        }
     }
 
     // ---- group files: one encrypted copy, offered to every member, sent to each member that accepts
@@ -727,6 +748,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val declined = gf.status.values.count { it == "declined" }
         val text = "$done of ${gf.status.size} received" + if (declined > 0) ", $declined declined" else ""
         _fileInfo.update { it + (fid to text) }
+        scheduleSave(saveGroupFiles)
     }
 
     /** True when the permissions and the Wi-Fi/Bluetooth/Location switches file transfer needs are all in place. */
@@ -755,10 +777,17 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
      * Engine thread. The file stays on offer for a day. Members who are in range get it now; the rest get the offer the
      * moment their phone comes near, and each one fetches it on their own, so nobody has to be together.
      */
-    private fun startGroupOffers(group: Group, fid: ByteArray, fidHex: String, size: Long, key: ByteArray, name: String) {
+    private fun startGroupOffers(
+        group: Group, fid: ByteArray, fidHex: String, size: Long, key: ByteArray, name: String,
+        restored: Map<String, String>? = null, keepMs: Long = FILE_KEEP_MS,
+    ) {
         val members = group.members.filter { !_blocked.value.containsKey(it.idHex) }
-        val gf = GroupFile(group.chatId, HashMap(members.associate { it.idHex to "pending" }))
+        val gf = GroupFile(group.chatId, HashMap(members.associate { it.idHex to (restored?.get(it.idHex)?.takeIf { s -> s == "done" || s == "declined" } ?: "pending") }))
         groupFiles[fidHex] = gf
+        if (gf.status.values.none { it == "pending" }) {
+            finishGroupFile(fidHex)
+            return
+        }
         groupFileInfo(fidHex, gf)
         val gid = Hex.decode(group.idHex)
         val offer = Envelope.encodeGroupFileOffer(gid, fid, size, key, name)
@@ -772,8 +801,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             syncGroupAdvertising(fidHex, gf)
         }
         tick()
-        repeatWhile(GROUP_RESEND_MS, FILE_KEEP_MS, { groupFiles[fidHex] === gf && gf.status.values.any { it == "pending" || it == "accepted" } }) { tick() }
-        handler.postDelayed({ if (groupFiles[fidHex] === gf) finishGroupFile(fidHex) }, FILE_KEEP_MS)
+        repeatWhile(GROUP_RESEND_MS, keepMs, { groupFiles[fidHex] === gf && gf.status.values.any { it == "pending" || it == "accepted" } }) { tick() }
+        handler.postDelayed({ if (groupFiles[fidHex] === gf) finishGroupFile(fidHex) }, keepMs)
     }
 
     /** Advertise only while somebody is on the way to fetch it. */
@@ -813,6 +842,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     private fun finishGroupFile(fid: String) {
         val gf = groupFiles.remove(fid) ?: return
+        scheduleSave(saveGroupFiles)
         if (gf.advertising) mainHandler.post { fileTransfer.stopMulti() }
         val anyDone = gf.status.values.any { it == "done" }
         val allDeclined = gf.status.values.all { it == "declined" }
@@ -1697,6 +1727,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val saveContacts = Runnable { storage.saveContacts(_contacts.value) }
     private val saveMessages = Runnable { storage.saveMessages(_messages.value.values.flatten()) }
     private val saveRequests = Runnable { storage.saveRequests(_requests.value) }
+    private val saveGroupFiles = Runnable {
+        storage.saveGroupFiles(groupFiles.mapValues { (_, g) -> HashMap(g.status) })
+    }
     private val saveMuted = Runnable { storage.saveMuted(_muted.value) }
     private val saveBlocked = Runnable { storage.saveBlocked(_blocked.value) }
     private val saveAlerts = Runnable { storage.saveAlerts(_alerts.value) }
@@ -1792,6 +1825,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             if (nm.areNotificationsEnabled()) nm.notify(id, notification)
         } catch (_: SecurityException) {
         }
+    }
+
+    init {
+        handler.post { resumeFiles() }
     }
 
     companion object {
