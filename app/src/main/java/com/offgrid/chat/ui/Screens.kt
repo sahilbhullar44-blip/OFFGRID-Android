@@ -1774,7 +1774,7 @@ private fun RadarDialog(name: String, sending: Boolean, state: String?, progress
                 when {
                     moving && sending -> "Sending to $name"
                     moving -> "Receiving from $name"
-                    sending -> "Looking for $name…"
+                    state == FileState.WAITING -> "Looking for $name…"
                     else -> "Connecting to $name…"
                 },
                 fontSize = 17.sp,
@@ -1782,7 +1782,7 @@ private fun RadarDialog(name: String, sending: Boolean, state: String?, progress
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                if (moving) "$progress%" else "Keep both phones close and this screen open",
+                if (moving) "$progress%" else "Keep both phones close. It keeps searching until you cancel.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
             )
@@ -1884,6 +1884,25 @@ private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
         } else {
             switchesOff = off
         }
+    }
+
+    // Coming back from the settings page: if the switches are on now, close the dialog and carry on.
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && switchesOff.isNotEmpty()) {
+                if (offSwitches().isEmpty()) {
+                    switchesOff = emptyList()
+                    val action = pending
+                    pending = null
+                    action?.invoke()
+                } else {
+                    switchesOff = offSwitches()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {

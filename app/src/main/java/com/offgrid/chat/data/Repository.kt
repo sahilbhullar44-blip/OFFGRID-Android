@@ -658,11 +658,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 fid = fidHex, fname = shownName, fsize = plainSize, fstate = FileState.WAITING,
             ),
         )
-        handler.post {
-            val offer = Envelope.encodeFileOffer(fid, plainSize, shownName)
-            sendEphemeralTo(contact, offer)
-            handler.postDelayed({ sendEphemeralTo(contact, offer) }, 1500) // once more, in case the first was missed
-        }
+        // The offer only reaches phones in range right now, so keep offering until they answer or the wait is over.
+        val offer = Envelope.encodeFileOffer(fid, plainSize, shownName)
+        handler.post { sendEphemeralTo(contact, offer) }
+        repeatWhile(RESEND_MS, OFFER_WAIT_MS, { findFile(fidHex)?.fstate == FileState.WAITING }) { sendEphemeralTo(contact, offer) }
         handler.postDelayed({
             if (findFile(fidHex)?.fstate == FileState.WAITING) {
                 setFileState(fidHex, FileState.FAILED)
@@ -670,6 +669,20 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             }
         }, OFFER_WAIT_MS)
         return null
+    }
+
+    /** Runs [action] every [everyMs] while [cond] holds, for at most [forMs]. Engine thread. */
+    private fun repeatWhile(everyMs: Long, forMs: Long, cond: () -> Boolean, action: () -> Unit) {
+        val end = System.currentTimeMillis() + forMs
+        val step = object : Runnable {
+            override fun run() {
+                if (cond() && System.currentTimeMillis() < end) {
+                    action()
+                    handler.postDelayed(this, everyMs)
+                }
+            }
+        }
+        handler.postDelayed(step, everyMs)
     }
 
     /** Receiver: accept or decline an offered file. */
@@ -680,9 +693,13 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         // the encrypted copy and the final file are both on the phone for a moment
         if (accept && app.filesDir.usableSpace < m.fsize * 2 + SPACE_MARGIN) return "Not enough free space for this file."
         setFileState(fid, if (accept) FileState.RECEIVING else FileState.DECLINED)
-        handler.post {
-            val reply = Envelope.encodeFileReply(Hex.decode(fid), accept)
-            sendEphemeralTo(contact, reply)
+        val reply = Envelope.encodeFileReply(Hex.decode(fid), accept)
+        handler.post { sendEphemeralTo(contact, reply) }
+        if (accept) {
+            repeatWhile(RESEND_MS, OFFER_WAIT_MS, { findFile(fid)?.fstate == FileState.RECEIVING && !_fileProgress.value.containsKey(fid) }) {
+                sendEphemeralTo(contact, reply)
+            }
+        } else {
             handler.postDelayed({ sendEphemeralTo(contact, reply) }, 1500)
         }
         if (accept) mainHandler.post { fileTransfer.receive(fid, _name.value) }
@@ -695,7 +712,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (!FileState.inFlight(m.fstate)) return
         setFileState(fid, FileState.FAILED)
         outFile(fid).delete()
+        clearProgress(fid)
         mainHandler.post { fileTransfer.cancel(fid) }
+        // tell the other phone, so it stops waiting too (a "no" reply means cancelled)
+        _contacts.value.firstOrNull { it.idHex == m.contactId }?.let { contact ->
+            val no = Envelope.encodeFileReply(Hex.decode(fid), false)
+            handler.post { sendEphemeralTo(contact, no) }
+            handler.postDelayed({ sendEphemeralTo(contact, no) }, 1500)
+        }
     }
 
     /** Decrypts the received file into its final place. Runs on its own thread: big files take a while. */
@@ -1230,7 +1254,20 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             is Envelope.FileReply -> {
                 val fidHex = Hex.encode(body.fileId)
                 val m = findFile(fidHex)
-                if (m != null && m.outgoing && m.contactId == senderHex && m.fstate == FileState.WAITING) {
+                if (m != null && !m.outgoing && m.contactId == senderHex && !body.accept &&
+                    (m.fstate == FileState.OFFER || m.fstate == FileState.RECEIVING)
+                ) {
+                    // the sender cancelled
+                    setFileState(fidHex, FileState.FAILED)
+                    clearProgress(fidHex)
+                    mainHandler.post { fileTransfer.cancel(fidHex) }
+                } else if (m != null && m.outgoing && m.contactId == senderHex && m.fstate == FileState.SENDING && !body.accept) {
+                    // the receiver cancelled while we were sending
+                    setFileState(fidHex, FileState.DECLINED)
+                    outFile(fidHex).delete()
+                    clearProgress(fidHex)
+                    mainHandler.post { fileTransfer.cancel(fidHex) }
+                } else if (m != null && m.outgoing && m.contactId == senderHex && m.fstate == FileState.WAITING) {
                     if (body.accept) {
                         setFileState(fidHex, FileState.SENDING)
                         mainHandler.post { fileTransfer.send(fidHex, outFile(fidHex)) }
@@ -1555,7 +1592,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val FILE_CHUNK = 64 * 1024
         const val THUMB_PX = 480
         const val SPACE_MARGIN = 50L * 1024 * 1024
-        const val OFFER_WAIT_MS = 90_000L
+        const val OFFER_WAIT_MS = 10 * 60_000L
+        const val RESEND_MS = 4_000L
         const val TYPING_SEND_MS = 3_000L
         const val TYPING_SHOW_MS = 5_000L
         const val MAX_MESSAGES_PER_CONTACT = 500

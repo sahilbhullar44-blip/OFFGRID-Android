@@ -44,10 +44,17 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     private val main = Handler(Looper.getMainLooper())
     private val active = HashMap<String, Runnable>() // file id -> timeout
 
-    private fun arm(fileId: String) {
+    private fun arm(fileId: String, ms: Long = TIMEOUT_MS) {
         val timeout = Runnable { fail(fileId) }
         active[fileId] = timeout
-        main.postDelayed(timeout, TIMEOUT_MS)
+        main.postDelayed(timeout, ms)
+    }
+
+    /** The other phone was found: from now on only a long quiet stretch counts as failure. */
+    private fun connected(fileId: String) {
+        if (!active.containsKey(fileId)) return
+        active.remove(fileId)?.let { main.removeCallbacks(it) }
+        arm(fileId)
     }
 
     /** Bytes are still moving: start the quiet-time clock again. */
@@ -91,9 +98,10 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
     /** Sender: wait for the receiver and send [encrypted]. */
     fun send(fileId: String, encrypted: File) {
-        arm(fileId)
+        arm(fileId, SEARCH_MS)
         val callbacks = object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+                connected(fileId)
                 client.acceptConnection(endpointId, object : PayloadCallback() {
                     override fun onPayloadReceived(endpointId: String, payload: Payload) {}
 
@@ -128,11 +136,12 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
     /** Receiver: find the sender and take the file. */
     fun receive(fileId: String, myName: String) {
-        arm(fileId)
+        arm(fileId, SEARCH_MS)
         var payloadId = -1L
         var payload: Payload? = null
         val connection = object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+                connected(fileId)
                 client.acceptConnection(endpointId, object : PayloadCallback() {
                     override fun onPayloadReceived(endpointId: String, p: Payload) {
                         if (p.type == Payload.Type.FILE) {
@@ -213,5 +222,6 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     companion object {
         const val SERVICE_ID = "com.offgrid.chat.files"
         const val TIMEOUT_MS = 90_000L // with no bytes moving
+        const val SEARCH_MS = 10 * 60_000L // looking for the other phone
     }
 }
