@@ -660,6 +660,7 @@ private fun ChatsScreen(
             TextButton(onClick = { showNewGroup = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text("Group", fontSize = 14.sp)
             }
+            TextButton(onClick = { showAdd = true }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+", fontSize = 24.sp) }
         }
         TextField(
             value = query,
@@ -692,26 +693,10 @@ private fun ChatsScreen(
                     Text(label, fontSize = 13.sp, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                 }
             }
-            item(key = "plus") {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    Box(
-                        Modifier.clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable { menu = true }
-                            .padding(horizontal = 16.dp, vertical = 7.dp),
-                    ) { Text("+", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Add contact") }, onClick = {
-                            menu = false
-                            showAdd = true
-                        })
-                        DropdownMenuItem(text = { Text("New list") }, onClick = {
-                            menu = false
-                            newList = true
-                        })
-                    }
-                }
+            item(key = "new-list") {
+                Box(
+                    Modifier.clip(RoundedCornerShape(16.dp)).clickable { newList = true }.padding(horizontal = 12.dp, vertical = 7.dp),
+                ) { Text("+ New list", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
             }
         }
         LazyColumn(Modifier.fillMaxSize()) {
@@ -743,7 +728,7 @@ private fun ChatsScreen(
                 item {
                     Text(
                         if (contacts.isEmpty() && requests.isEmpty() && groups.isEmpty()) {
-                            "No contacts yet. Tap the nearby count to see who is around, or tap + under the search box and choose Add contact."
+                            "No contacts yet. Tap the nearby count to see who is around, or tap + at the top right."
                         } else if (q.isNotEmpty()) {
                             "No chats match \"$q\"."
                         } else if (filter == "unread") {
@@ -2531,7 +2516,7 @@ private val guideTopics = listOf(
         listOf(
             "Chats, then the \"nearby\" count: lists phones in range that run OFFGRID. Tap a name to message them. They get a message request.",
             "Message requests: when someone not in your contacts writes to you, open the request and tap Accept or Block.",
-            "QR code: in Me, show your code. A friend taps + (under the search box), Add contact, then Scan QR. Or use Copy my code as text and paste it there on their phone.",
+            "QR code: in Me, show your code. A friend taps + at the top right, then Scan QR. Or use Copy my code as text and paste it there on their phone.",
             "Both phones need each other as contacts before they can chat after the first message request.",
         ),
     ),
@@ -2552,8 +2537,8 @@ private val guideTopics = listOf(
             "On the Chats tab, type in the Search chats box to find a contact, a group or a word from the last message. Clear empties it.",
             "Under it are filters: All, Unread (with how many chats have unread messages), Groups and Favorites. Tap one to show only those chats.",
             "Favorite: press and hold a chat in the list, then tick Favorite. A star appears next to its name. You can also do this inside a chat from the ⋮ menu, Favorite and lists.",
-            "There is one + on the Chats tab, as the last chip after your lists (swipe the chips sideways to reach it if you have many). It opens Add contact and New list.",
-            "Your own lists: + then New list, give it a name such as Family or Work (up to 10 lists), then press and hold a chat and tick the list. A chat can be in many lists. Each list becomes a filter.",
+            "At the top right, + adds a contact (scan a QR or paste a code).",
+            "Your own lists: tap + New list at the end of the filters, give it a name such as Family or Work (up to 10 lists), then press and hold a chat and tick the list. A chat can be in many lists. Each list becomes a filter.",
             "The list is sorted by the latest message, so the chat that moved last is on top, whether it is a person or a group. It stays quick with hundreds of contacts, and search or a filter finds anyone fast.",
             "To delete a list, press and hold its filter. Only the list goes, the chats stay.",
             "The press and hold menu also has Mute notifications.",
