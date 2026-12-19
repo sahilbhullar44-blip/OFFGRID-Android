@@ -685,10 +685,23 @@ private fun ChatsScreen(
                     Text(label, fontSize = 13.sp, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                 }
             }
-            item(key = "new-list") {
-                Box(
-                    Modifier.clip(RoundedCornerShape(16.dp)).clickable { newList = true }.padding(horizontal = 12.dp, vertical = 7.dp),
-                ) { Text("+ New list", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
+            item(key = "plus") {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(16.dp)).clickable { menu = true }.padding(horizontal = 14.dp, vertical = 4.dp),
+                    ) { Text("+", fontSize = 20.sp, color = MaterialTheme.colorScheme.primary) }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("New list") }, onClick = {
+                            menu = false
+                            newList = true
+                        })
+                        DropdownMenuItem(text = { Text("Add contact") }, onClick = {
+                            menu = false
+                            showAdd = true
+                        })
+                    }
+                }
             }
         }
         LazyColumn(Modifier.fillMaxSize()) {
@@ -2526,7 +2539,7 @@ private val guideTopics = listOf(
             "On the Chats tab, type in the Search chats box to find a contact, a group or a word from the last message. Clear empties it.",
             "Under it are filters: All, Unread (with how many chats have unread messages), Groups and Favorites. Tap one to show only those chats.",
             "Favorite: press and hold a chat in the list, then tick Favorite. A star appears next to its name. You can also do this inside a chat from the ⋮ menu, Favorite and lists.",
-            "Your own lists: tap + New list, give it a name such as Family or Work (up to 10 lists), then press and hold a chat and tick the list. A chat can be in many lists. Each list becomes a filter.",
+            "Your own lists: tap the + after the filters and choose New list (the same menu has Add contact), give it a name such as Family or Work (up to 10 lists), then press and hold a chat and tick the list. A chat can be in many lists. Each list becomes a filter.",
             "To delete a list, press and hold its filter. Only the list goes, the chats stay.",
             "The press and hold menu also has Mute notifications.",
         ),
