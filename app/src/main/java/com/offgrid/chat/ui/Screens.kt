@@ -589,6 +589,7 @@ private fun ChatsScreen(
     val readTimes by repo.readAt.collectAsState()
     var showNewGroup by remember { mutableStateOf(false) }
     var deleteGroup by remember { mutableStateOf<Group?>(null) }
+    val mutedChats by repo.muted.collectAsState()
     val contacts by repo.contacts.collectAsState()
     val messages by repo.messages.collectAsState()
     val alerts by repo.alerts.collectAsState()
@@ -660,7 +661,7 @@ private fun ChatsScreen(
                 }
             }
             items(groups, key = { "group-" + it.idHex }) { group ->
-                SwipeToDeleteRow(onDelete = { deleteGroup = group }) {
+                SwipeToDeleteRow(onDelete = { deleteGroup = group }, muted = group.chatId in mutedChats, onMute = { repo.toggleMute(group.chatId) }) {
                     ContactRow(
                         Contact(group.chatId, group.name, ByteArray(0)),
                         messages[group.chatId]?.lastOrNull(),
@@ -671,7 +672,7 @@ private fun ChatsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
             }
             items(contacts, key = { it.idHex }) { contact ->
-                SwipeToDeleteRow(onDelete = { deleteTarget = contact }) {
+                SwipeToDeleteRow(onDelete = { deleteTarget = contact }, muted = contact.idHex in mutedChats, onMute = { repo.toggleMute(contact.idHex) }) {
                     ContactRow(
                         contact,
                         messages[contact.idHex]?.lastOrNull(),
@@ -741,31 +742,30 @@ private fun ChatsScreen(
     }
 }
 
-/** Swipe right to delete: the row slides away and a red area grows under it, stronger the further you swipe. */
+/** Swipe right to delete, swipe left to mute or unmute. The row springs back; a coloured area grows under it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SwipeToDeleteRow(onDelete: () -> Unit, content: @Composable () -> Unit) {
+private fun SwipeToDeleteRow(onDelete: () -> Unit, muted: Boolean = false, onMute: () -> Unit = {}, content: @Composable () -> Unit) {
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.StartToEnd) onDelete()
+            if (value == SwipeToDismissBoxValue.EndToStart) onMute()
             false // always spring back; the dialog decides
         },
     )
     SwipeToDismissBox(
         state = state,
-        enableDismissFromEndToStart = false,
         backgroundContent = {
-            val swiping = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-            val progress = if (swiping) state.progress.coerceIn(0f, 1f) else 0f
+            val right = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+            val left = state.dismissDirection == SwipeToDismissBoxValue.EndToStart
+            val progress = if (right || left) state.progress.coerceIn(0f, 1f) else 0f
+            val tint = if (right) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
             Box(
-                Modifier.fillMaxSize().background(
-                    if (swiping) MaterialTheme.colorScheme.error.copy(alpha = 0.2f + 0.8f * progress) else Color.Transparent,
-                ),
-                contentAlignment = Alignment.CenterStart,
+                Modifier.fillMaxSize().background(if (right || left) tint.copy(alpha = 0.2f + 0.8f * progress) else Color.Transparent),
+                contentAlignment = if (left) Alignment.CenterEnd else Alignment.CenterStart,
             ) {
-                if (swiping) {
-                    Text("Delete", color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 24.dp))
-                }
+                if (right) Text("Delete", color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 24.dp))
+                if (left) Text(if (muted) "Unmute" else "Mute", color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.padding(end = 24.dp))
             }
         },
     ) {
@@ -1332,8 +1332,9 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val knownNow by repo.knownNames.collectAsState() // redraw names when members share them
                 val people = group?.members.orEmpty().joinToString { m ->
-                    contacts.firstOrNull { it.idHex == m.idHex }?.name ?: repo.nameOf(m.idHex)
+                    contacts.firstOrNull { it.idHex == m.idHex }?.name ?: knownNow[m.idHex] ?: repo.nameOf(m.idHex)
                 }
                 val typerNames = typingNow[chatId].orEmpty().keys.map { repo.nameOf(it).substringBefore(' ') }
                 val typingText = when (typerNames.size) {
@@ -1480,6 +1481,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
 private fun MembersDialog(repo: Repository, group: Group, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val contacts by repo.contacts.collectAsState()
+    val known by repo.knownNames.collectAsState() // so names appear as soon as members share them
     val admin = repo.isAdmin(group)
     var adding by remember { mutableStateOf(false) }
     var removeTarget by remember { mutableStateOf<String?>(null) }
@@ -1507,9 +1509,14 @@ private fun MembersDialog(repo: Repository, group: Group, onDismiss: () -> Unit)
                     group.members.forEach { m ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                repo.nameOf(m.idHex) + if (m.idHex == group.adminId) " · admin" else "",
+                                (known[m.idHex] ?: repo.nameOf(m.idHex)) + if (m.idHex == group.adminId) " · admin" else "",
                                 modifier = Modifier.weight(1f).padding(vertical = 8.dp),
                             )
+                            if (contacts.none { it.idHex == m.idHex }) {
+                                TextButton(onClick = { toast(repo.addMemberAsContact(m.idHex) ?: "Added to your contacts") }) {
+                                    Text("Add contact", fontSize = 13.sp)
+                                }
+                            }
                             if (admin) {
                                 TextButton(onClick = { removeTarget = m.idHex }) {
                                     Text("Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)

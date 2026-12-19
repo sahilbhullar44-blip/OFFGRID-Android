@@ -136,6 +136,16 @@ class Storage(private val dir: File) {
         JSONObject().also { o -> map.forEach { (fid, st) -> o.put(fid, JSONObject(st)) } }.toString(),
     )
 
+    /** Names that group members told us: id to name. */
+    fun loadNames(): Map<String, String> = try {
+        val o = JSONObject(read("names.json").ifBlank { "{}" })
+        o.keys().asSequence().associateWith { o.getString(it) }
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
+    fun saveNames(map: Map<String, String>) = write("names.json", JSONObject(map).toString())
+
     fun loadMessages(): List<Msg> = parse("messages.json") { o ->
         Msg(
             o.getString("id"), o.getString("c"), o.getString("t"),

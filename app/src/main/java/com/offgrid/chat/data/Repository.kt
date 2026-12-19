@@ -126,6 +126,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (_muted.value.contains(chatId)) cancelNotification(chatId)
     }
 
+    private val _known = MutableStateFlow(storage.loadNames())
+    /** Names group members told us about themselves. Shown instead of a code for people who are not contacts. */
+    val knownNames: StateFlow<Map<String, String>> = _known.asStateFlow()
+
     private val _blocked = MutableStateFlow(storage.loadBlocked())
     /** People you blocked: id to name. */
     val blocked: StateFlow<Map<String, String>> = _blocked.asStateFlow()
@@ -221,6 +225,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 sendEncrypted(member, Envelope.encodeInvite(gid, group.name, keys))
             }
         }
+        shareNameWithGroup(group)
         return null
     }
 
@@ -357,6 +362,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             sendEncrypted(added, Envelope.encodeInvite(Hex.decode(group.idHex), group.name, group.members.map { it.pub }))
             broadcastUpdate(updated, except = added.idHex)
         }
+        shareNameWithGroup(updated)
         return null
     }
 
@@ -1052,12 +1058,32 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         _typing.update { map -> map.mapValues { (_, inner) -> inner.filterValues { it > now } }.filterValues { it.isNotEmpty() } }
     }
 
+    /** Tells everyone in [group] our name, so they see a name and not a code. Safe to call often. */
+    private fun shareNameWithGroup(group: Group) {
+        val plain = Envelope.encodeMemberName(_name.value.ifBlank { "anon" })
+        handler.post {
+            group.members.filter { !_blocked.value.containsKey(it.idHex) }.forEach { sendEncrypted(it, plain) }
+        }
+    }
+
+    /** Adds a group member to your contacts, using the name they told the group. Returns an error or null. */
+    fun addMemberAsContact(memberId: String): String? {
+        if (_contacts.value.any { it.idHex == memberId }) return "Already in your contacts."
+        val m = _groups.value.firstNotNullOfOrNull { g -> g.members.firstOrNull { it.idHex == memberId } } ?: return "Member not found."
+        _contacts.update { it + Contact(m.idHex, nameOf(m.idHex).take(24), m.pub) }
+        scheduleSave(saveContacts)
+        clearRequest(m.idHex)
+        handler.post { router.resyncAll() }
+        return null
+    }
+
     /** Name for a person in a group: a contact, someone nearby, or a short code. */
     fun nameOf(idHex: String?): String {
         if (idHex == null) return "Someone"
         _contacts.value.firstOrNull { it.idHex == idHex }?.let { return it.name }
         _requests.value.firstOrNull { it.idHex == idHex }?.let { return it.name }
         _nearby.value.firstOrNull { it.idHex == idHex }?.let { return it.name }
+        _known.value[idHex]?.let { return it }
         return "Member " + idHex.take(4)
     }
 
@@ -1462,8 +1488,20 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 for (new in members.filter { m -> group.members.none { it.idHex == m.idHex } }) {
                     systemNote(group.chatId, "${nameOf(new.idHex)} was added")
                 }
-                _groups.update { list -> list.map { if (it.idHex == gid) Group(gid, it.name, members, it.adminId) else it } }
+                val changed = Group(gid, group.name, members, group.adminId)
+                _groups.update { list -> list.map { if (it.idHex == gid) changed else it } }
                 scheduleSave(saveGroups)
+                shareNameWithGroup(changed)
+                true
+            }
+            is Envelope.MemberName -> {
+                if (contact == null && _groups.value.any { g -> g.members.any { it.idHex == senderHex } }) {
+                    val clean = body.name.filter { !it.isISOControl() }.trim().take(24)
+                    if (clean.isNotEmpty() && _known.value[senderHex] != clean) {
+                        _known.update { it + (senderHex to clean) }
+                        scheduleSave(saveNames)
+                    }
+                }
                 true
             }
             is Envelope.FileOffer -> {
@@ -1613,8 +1651,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 }
                 if (members.size < 2) return true
                 val name = body.name.filter { !it.isISOControl() }.trim().take(16).ifEmpty { "Group" }
-                _groups.update { it + Group(gid, name, members, adminId = senderHex) }
+                val joined = Group(gid, name, members, adminId = senderHex)
+                _groups.update { it + joined }
                 scheduleSave(saveGroups)
+                shareNameWithGroup(joined)
                 notifyAddedToGroup(gid, name, contact.name)
                 true
             }
@@ -1748,6 +1788,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val saveGroupFiles = Runnable {
         storage.saveGroupFiles(groupFiles.mapValues { (_, g) -> HashMap(g.status) })
     }
+    private val saveNames = Runnable { storage.saveNames(_known.value) }
     private val saveMuted = Runnable { storage.saveMuted(_muted.value) }
     private val saveBlocked = Runnable { storage.saveBlocked(_blocked.value) }
     private val saveAlerts = Runnable { storage.saveAlerts(_alerts.value) }
