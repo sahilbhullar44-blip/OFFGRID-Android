@@ -320,7 +320,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     /** Removes the message from this phone only. */
     fun deleteForMe(chatId: String, msgId: String) {
-        findMessage(chatId, msgId)?.let { m -> m.fpath?.let { File(it).delete() } }
+        findMessage(chatId, msgId)?.let { m ->
+            m.fpath?.let { File(it).delete() }
+            m.fid?.let { thumbFile(it).delete() }
+        }
         _messages.update { map ->
             val list = map[chatId] ?: return@update map
             map + (chatId to list.filter { it.id != msgId })
@@ -519,6 +522,63 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         router.sendEphemeral(buildDm(GroupMember(contact.idHex, contact.pub), plain, System.currentTimeMillis(), ttl = 1))
     }
 
+    /** Small preview picture of a file (photo, video frame or first PDF page), kept next to the app data. */
+    fun thumbFile(fid: String) = File(File(app.filesDir, "thumbs"), "$fid.jpg")
+
+    private fun makeThumb(fid: String, name: String, uri: Uri?, file: File?) {
+        try {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            val bitmap: android.graphics.Bitmap? = when (ext) {
+                "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif" -> {
+                    fun open() = if (uri != null) app.contentResolver.openInputStream(uri) else file?.inputStream()
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                    var sample = 1
+                    while (bounds.outWidth / (sample * 2) >= THUMB_PX && bounds.outHeight / (sample * 2) >= THUMB_PX) sample *= 2
+                    open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) }
+                }
+                "mp4", "3gp", "mkv", "webm", "mov" -> {
+                    val r = android.media.MediaMetadataRetriever()
+                    try {
+                        if (uri != null) r.setDataSource(app, uri) else r.setDataSource(file!!.absolutePath)
+                        r.getFrameAtTime(0)
+                    } finally {
+                        r.release()
+                    }
+                }
+                "pdf" -> {
+                    val pfd = if (uri != null) app.contentResolver.openFileDescriptor(uri, "r") else android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                    pfd?.use { fd ->
+                        android.graphics.pdf.PdfRenderer(fd).use { renderer ->
+                            if (renderer.pageCount == 0) return
+                            renderer.openPage(0).use { page ->
+                                val w = THUMB_PX
+                                val h = (page.height * w / page.width.toFloat()).toInt().coerceAtLeast(1)
+                                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(android.graphics.Color.WHITE)
+                                page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                bmp
+                            }
+                        }
+                    }
+                }
+                else -> null
+            }
+            if (bitmap == null) return
+            val scaled = if (maxOf(bitmap.width, bitmap.height) > THUMB_PX) {
+                val k = THUMB_PX / maxOf(bitmap.width, bitmap.height).toFloat()
+                android.graphics.Bitmap.createScaledBitmap(bitmap, (bitmap.width * k).toInt().coerceAtLeast(1), (bitmap.height * k).toInt().coerceAtLeast(1), true)
+            } else {
+                bitmap
+            }
+            val target = thumbFile(fid)
+            target.parentFile?.mkdirs()
+            target.outputStream().use { scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+        } catch (_: Throwable) {
+            // no preview: the bubble just shows the name
+        }
+    }
+
     /** Reads up to [n] bytes; returns null at the end of the stream. */
     private fun readChunk(input: java.io.InputStream, n: Int): ByteArray? {
         val buf = ByteArray(n)
@@ -591,6 +651,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             return "That file is empty."
         }
         val plainSize = total
+        makeThumb(fidHex, shownName, uri, null)
         addMessage(
             Msg(
                 fidHex, contactId, "\uD83D\uDCCE $shownName", outgoing = true, ts = System.currentTimeMillis(), delivered = false,
@@ -687,6 +748,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             target.delete()
             return false
         }
+        makeThumb(fid, m.fname ?: "file", null, target)
         handler.post {
             setFileState(fid, FileState.DONE, target.absolutePath)
             clearProgress(fid)
@@ -759,8 +821,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Sends "seen" for messages that arrived since the chat was last open, to whoever wrote them. */
-    private fun tellSenderWeRead(chatId: String) {
-        val unseen = _messages.value[chatId].orEmpty().filter { !it.outgoing && !it.seen && !it.deleted && !it.system }
+    private fun tellSenderWeRead(chatId: String, force: Boolean = false) {
+        val unseen = _messages.value[chatId].orEmpty().filter { !it.outgoing && (force || !it.seen) && !it.deleted && !it.system }
         if (unseen.isEmpty()) return
         // Receipts only for recent messages: old ones (from before this feature, or long ago) are marked silently.
         val recent = System.currentTimeMillis() - CHANGE_WINDOW_MS
@@ -924,6 +986,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             scheduleSave(saveContacts)
         }
         clearRequest(idHex)
+        // Their first messages were read while they were still a request, when no receipt was sent. Send them now.
+        tellSenderWeRead(idHex, force = true)
     }
 
     /** Lets a blocked person write to you again (they arrive as a new message request). */
@@ -1489,6 +1553,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val MAX_GROUPS = 30
         const val CHANGE_WINDOW_MS = 24L * 60 * 60 * 1000
         const val FILE_CHUNK = 64 * 1024
+        const val THUMB_PX = 480
         const val SPACE_MARGIN = 50L * 1024 * 1024
         const val OFFER_WAIT_MS = 90_000L
         const val TYPING_SEND_MS = 3_000L

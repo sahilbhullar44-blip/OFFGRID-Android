@@ -15,6 +15,11 @@ import android.widget.Toast
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import com.offgrid.chat.data.FileState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -86,6 +91,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -1138,6 +1144,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 it,
                 onLongPress = { m -> selected = m },
                 progress = it.fid?.let { fileProgress[it] },
+                thumbPath = it.fid?.let { f -> repo.thumbFile(f).absolutePath },
                 onFile = { m, action ->
                     val fid = m.fid
                     if (fid != null) {
@@ -1936,6 +1943,7 @@ private fun Bubble(
     onLongPress: ((Msg) -> Unit)? = null,
     onFile: ((Msg, String) -> Unit)? = null,
     progress: Int? = null,
+    thumbPath: String? = null,
 ) {
     if (msg.system) {
         Text(
@@ -1977,6 +1985,32 @@ private fun Bubble(
                     fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            } else if (msg.fid != null) {
+                val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, msg.fid, thumbPath, msg.fstate) {
+                    value = withContext(Dispatchers.IO) {
+                        thumbPath?.let { p -> File(p).takeIf { it.exists() }?.let { f -> BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() } }
+                    }
+                }
+                Column {
+                    preview?.let { bmp ->
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = msg.fname,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .widthIn(max = 240.dp)
+                                .heightIn(max = 240.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !outgoing && msg.fstate == FileState.DONE && onFile != null) { onFile?.invoke(msg, "open") },
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text(
+                        msg.fname ?: msg.text,
+                        fontSize = if (preview != null) 13.sp else 16.sp,
+                        color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             } else {
                 Text(
                     msg.text,
