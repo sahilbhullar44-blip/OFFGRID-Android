@@ -36,6 +36,9 @@ object Envelope {
     const val GROUP_FILE_OFFER: Byte = 17
     const val MEMBER_NAME: Byte = 18
     const val FORWARDED: Byte = 19
+    const val NODE_ID_SIZE = 8
+    const val REPLY: Byte = 20
+    const val MAX_QUOTE_BYTES = 60
     const val MAX_PERSON_NAME_BYTES = 96
     const val FILE_KEY_SIZE = 32
     const val FILE_ID_SIZE = 8
@@ -112,6 +115,15 @@ object Envelope {
     class Forwarded(val inner: Body) : Body
 
     fun encodeForwarded(inner: ByteArray): ByteArray = byteArrayOf(FORWARDED) + inner
+
+    /** A text that answers an earlier message: who wrote it ([authorId]) and a short piece of it ([quote]). */
+    class Reply(val authorId: ByteArray, val quote: String, val inner: Body) : Body
+
+    fun encodeReply(authorId: ByteArray, quote: String, inner: ByteArray): ByteArray {
+        require(authorId.size == NODE_ID_SIZE)
+        val q = fitUtf8(quote, MAX_QUOTE_BYTES).toByteArray(Charsets.UTF_8)
+        return byteArrayOf(REPLY) + authorId + byteArrayOf(q.size.toByte()) + q + inner
+    }
 
     fun encodeMemberName(name: String): ByteArray =
         byteArrayOf(MEMBER_NAME) + fitUtf8(name, MAX_PERSON_NAME_BYTES).toByteArray(Charsets.UTF_8)
@@ -267,6 +279,18 @@ object Envelope {
             FILE_REPLY -> {
                 if (plain.size != 1 + FILE_ID_SIZE + 1) return null
                 FileReply(plain.copyOfRange(1, 1 + FILE_ID_SIZE), plain[1 + FILE_ID_SIZE].toInt() == 1)
+            }
+            REPLY -> {
+                if (plain.size < 1 + NODE_ID_SIZE + 2) return null
+                val qLen = plain[1 + NODE_ID_SIZE].toInt() and 0xff
+                val start = 2 + NODE_ID_SIZE + qLen
+                if (qLen > MAX_QUOTE_BYTES || plain.size <= start) return null
+                val inner = decode(plain.copyOfRange(start, plain.size))
+                if (inner is Text || inner is GroupText) {
+                    Reply(plain.copyOfRange(1, 1 + NODE_ID_SIZE), String(plain, 2 + NODE_ID_SIZE, qLen, Charsets.UTF_8), inner)
+                } else {
+                    null
+                }
             }
             FORWARDED -> decode(plain.copyOfRange(1, plain.size)).let { if (it is Text || it is GroupText) Forwarded(it) else null }
             MEMBER_NAME -> if (plain.size < 2 || plain.size > 1 + MAX_PERSON_NAME_BYTES) null else MemberName(String(plain, 1, plain.size - 1, Charsets.UTF_8))

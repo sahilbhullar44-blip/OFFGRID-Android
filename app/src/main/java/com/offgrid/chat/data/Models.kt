@@ -40,6 +40,9 @@ data class Msg(
     val fkey: String? = null,
     /** A text that was forwarded from another chat. */
     val fwd: Boolean = false,
+    /** This message answers another one: who wrote that one (node id hex) and a short piece of its text. */
+    val qa: String? = null,
+    val qt: String? = null,
 ) {
     /** What other phones call this message in edits, deletes and reactions. */
     val ref: String get() = gmid ?: id

@@ -375,6 +375,15 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Sends the text of a message to another chat (a contact, or a group by its chat id). */
+    /** What a reply to [m] quotes: who wrote it and a short, single-line piece of it. */
+    class Quote(val authorHex: String, val text: String)
+
+    fun quoteFor(m: Msg): Quote {
+        val author = if (m.outgoing) identity.idHex else (m.senderId ?: m.contactId)
+        val raw = (if (m.fid != null) (m.fname ?: m.text) else m.text).replace('\n', ' ').trim()
+        return Quote(author, Envelope.fitUtf8(raw, Envelope.MAX_QUOTE_BYTES))
+    }
+
     /** Sends a copy of a text to another chat, marked as forwarded. Returns an error text, or null when it was sent. */
     fun forwardMessage(toChatId: String, text: String): String? {
         if (text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return "That message is too long to forward."
@@ -511,19 +520,23 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         cancelNotification(chatId)
     }
 
-    fun sendGroupMessage(chatId: String, rawText: String, forwarded: Boolean = false) {
+    fun sendGroupMessage(chatId: String, rawText: String, forwarded: Boolean = false, quote: Quote? = null) {
         val text = rawText.trim()
         if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return
         val group = _groups.value.firstOrNull { it.chatId == chatId } ?: return
         handler.post {
             val gmid = Crypto.randomBytes(Envelope.MESSAGE_ID_SIZE)
             val inner = Envelope.encodeGroupText(Hex.decode(group.idHex), gmid, text)
-            val plain = if (forwarded) Envelope.encodeForwarded(inner) else inner
+            val plain = when {
+                quote != null -> Envelope.encodeReply(Hex.decode(quote.authorHex), quote.text, inner)
+                forwarded -> Envelope.encodeForwarded(inner)
+                else -> inner
+            }
             val now = System.currentTimeMillis()
             val packets = group.members.map { buildDm(it, plain, now) }
             val msgId = packets.first().idHex
             packets.forEach { ackMap[it.idHex] = msgId }
-            addMessage(Msg(msgId, chatId, text, outgoing = true, ts = now, delivered = false, gmid = Hex.encode(gmid), fwd = forwarded))
+            addMessage(Msg(msgId, chatId, text, outgoing = true, ts = now, delivered = false, gmid = Hex.encode(gmid), fwd = forwarded, qa = quote?.authorHex, qt = quote?.text))
             packets.forEach { router.sendOwn(it) }
         }
     }
@@ -1363,7 +1376,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     // ------------------------------------------------------------ sending
 
-    fun sendMessage(contactId: String, rawText: String, forwarded: Boolean = false) {
+    fun sendMessage(contactId: String, rawText: String, forwarded: Boolean = false, quote: Quote? = null) {
         val text = rawText.trim()
         if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return
         val contact = _contacts.value.firstOrNull { it.idHex == contactId } ?: return
@@ -1372,10 +1385,15 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             val recipient = Hex.decode(contactId)
             val aad = Packet.aad(id, identity.id, recipient)
             val bytes = text.toByteArray(Charsets.UTF_8)
-            val sealed = Crypto.seal(identity.sharedKey(contact.pub), if (forwarded) Envelope.encodeForwarded(bytes) else bytes, aad)
+            val wire = when {
+                quote != null -> Envelope.encodeReply(Hex.decode(quote.authorHex), quote.text, bytes)
+                forwarded -> Envelope.encodeForwarded(bytes)
+                else -> bytes
+            }
+            val sealed = Crypto.seal(identity.sharedKey(contact.pub), wire, aad)
             val now = System.currentTimeMillis()
             val packet = Packet(PacketType.DM, TTL_DM, id, identity.id, recipient, now, sealed)
-            addMessage(Msg(Hex.encode(id), contactId, text, outgoing = true, ts = now, delivered = false, fwd = forwarded))
+            addMessage(Msg(Hex.encode(id), contactId, text, outgoing = true, ts = now, delivered = false, fwd = forwarded, qa = quote?.authorHex, qt = quote?.text))
             router.sendOwn(packet)
         }
     }
@@ -1508,13 +1526,20 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val plain = Crypto.open(identity.sharedKey(pub), packet.payload, packet.aad()) ?: return false
         val decoded = Envelope.decode(plain) ?: return true // unreadable content: drop it and stop retries
         val fwd = decoded is Envelope.Forwarded
-        val body = if (decoded is Envelope.Forwarded) decoded.inner else decoded
+        val reply = decoded as? Envelope.Reply
+        val qa = reply?.let { Hex.encode(it.authorId) }
+        val qt = reply?.quote
+        val body = when (decoded) {
+            is Envelope.Forwarded -> decoded.inner
+            is Envelope.Reply -> decoded.inner
+            else -> decoded
+        }
         val now = System.currentTimeMillis()
         return when (body) {
-            is Envelope.Forwarded -> true // already unwrapped above
+            is Envelope.Forwarded, is Envelope.Reply -> true // already unwrapped above
             is Envelope.Text -> {
                 if (contact != null) {
-                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true, fwd = fwd))
+                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true, fwd = fwd, qa = qa, qt = qt))
                     notifyConversation(senderHex, contact.name)
                     true
                 } else if (intro == null) {
@@ -1527,7 +1552,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                         _requests.update { it + MessageRequest(intro.idHex, intro.name, intro.pub) }
                         scheduleSave(saveRequests)
                     }
-                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true, fwd = fwd))
+                    addMessage(Msg(packet.idHex, senderHex, body.text, outgoing = false, ts = now, delivered = true, fwd = fwd, qa = qa, qt = qt))
                     notifyConversation(senderHex, intro.name, request = true)
                     true
                 }
@@ -1537,7 +1562,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 val group = _groups.value.firstOrNull { it.idHex == gid }
                     ?: return false // the invite may still be on its way
                 if (group.members.none { it.idHex == senderHex }) return true // not a member: ignore
-                addMessage(Msg(packet.idHex, group.chatId, body.text, outgoing = false, ts = now, delivered = true, senderId = senderHex, gmid = Hex.encode(body.messageId), fwd = fwd))
+                addMessage(Msg(packet.idHex, group.chatId, body.text, outgoing = false, ts = now, delivered = true, senderId = senderHex, gmid = Hex.encode(body.messageId), fwd = fwd, qa = qa, qt = qt))
                 notifyConversation(group.chatId, group.name, group = true)
                 true
             }

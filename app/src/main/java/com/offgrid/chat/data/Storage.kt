@@ -196,6 +196,8 @@ class Storage(private val dir: File) {
             system = o.optBoolean("sy", false),
             fkey = if (o.has("fk")) o.getString("fk") else null,
             fwd = o.optBoolean("fw", false),
+            qa = if (o.has("qa")) o.getString("qa") else null,
+            qt = if (o.has("qt")) o.getString("qt") else null,
             reactions = o.optJSONObject("r")?.let { r -> r.keys().asSequence().associateWith { k -> r.getString(k) } } ?: emptyMap(),
         )
     }
@@ -217,6 +219,10 @@ class Storage(private val dir: File) {
                             if (it.system) o.put("sy", true)
                             if (it.fkey != null) o.put("fk", it.fkey)
                             if (it.fwd) o.put("fw", true)
+                            if (it.qa != null && it.qt != null) {
+                                o.put("qa", it.qa)
+                                o.put("qt", it.qt)
+                            }
                             if (it.fid != null) {
                                 o.put("fi", it.fid).put("fz", it.fsize)
                                 if (it.fname != null) o.put("fn", it.fname)

@@ -22,6 +22,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.offgrid.chat.data.FileState
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -1248,6 +1254,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     }
     var selected by remember { mutableStateOf<Msg?>(null) }
     var editing by remember { mutableStateOf<Msg?>(null) }
+    var replyTo by remember { mutableStateOf<Msg?>(null) }
     var forwarding by remember { mutableStateOf<Msg?>(null) }
     val toastContext = LocalContext.current
     val withWifiPermission = rememberNearbyWifiPermission()
@@ -1280,6 +1287,24 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     }
 
     Column(Modifier.fillMaxSize()) {
+        val sel = selected
+        if (sel != null) {
+            BackHandler { selected = null }
+            MessageActionBar(
+                repo, contactId, sel,
+                onClose = { selected = null },
+                onReply = {
+                    replyTo = it
+                    editing = null
+                },
+                onForward = { forwarding = it },
+                onEdit = {
+                    editing = it
+                    replyTo = null
+                    text = it.text
+                },
+            )
+        } else {
         Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
             Column(Modifier.weight(1f)) {
@@ -1309,6 +1334,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 ),
             )
         }
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         if (reinstalled != null) {
             Row(
@@ -1333,6 +1359,12 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             items(messages.asReversed(), key = { it.id }) { Bubble(
                 it,
                 onLongPress = { m -> selected = m },
+                selected = selected?.id == it.id,
+                quoteName = it.qa?.let { a -> if (a == repo.myId) "You" else repo.nameOf(a) },
+                onSwipeReply = { m ->
+                    replyTo = m
+                    editing = null
+                },
                 progress = it.fid?.let { fileProgress[it] },
                 thumbPath = it.fid?.let { f -> repo.thumbFile(f).absolutePath },
                 onFile = { m, action ->
@@ -1358,13 +1390,11 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 modifier = Modifier.align(Alignment.End).padding(end = 20.dp),
             )
         }
-        if (editing != null) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Editing message", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                TextButton(onClick = {
-                    editing = null
-                    text = ""
-                }) { Text("Cancel") }
+        editing?.let { e -> ComposerBanner("Edit message", e.text) { editing = null; text = "" } }
+        if (editing == null) {
+            replyTo?.let { r ->
+                val q = repo.quoteFor(r)
+                ComposerBanner("Replying to " + (if (r.outgoing) "You" else repo.nameOf(q.authorHex)), q.text) { replyTo = null }
             }
         }
         if (isBlocked) {
@@ -1403,12 +1433,13 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                         repo.editMessage(contactId, target.id, text)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }
                         editing = null
                     } else {
-                        repo.sendMessage(contactId, text)
+                        repo.sendMessage(contactId, text, quote = replyTo?.let { repo.quoteFor(it) })
+                        replyTo = null
                     }
                     text = ""
                 },
                 enabled = text.isNotBlank(),
-            ) { Text("Send") }
+            ) { Text(if (editing != null) "Save" else "Send") }
         }
         }
     }
@@ -1426,17 +1457,6 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 onHide = { hiddenRadar = hiddenRadar + fid },
             )
         }
-    }
-    selected?.let { m ->
-        MessageActionsDialog(
-            repo, contactId, m,
-            onDismiss = { selected = null },
-            onEdit = {
-                editing = it
-                text = it.text
-            },
-            onForward = { forwarding = it },
-        )
     }
     forwarding?.let { m -> ForwardDialog(repo, m, onDismiss = { forwarding = null }) }
 
@@ -1488,6 +1508,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     }
     var selected by remember { mutableStateOf<Msg?>(null) }
     var editing by remember { mutableStateOf<Msg?>(null) }
+    var replyTo by remember { mutableStateOf<Msg?>(null) }
     var forwarding by remember { mutableStateOf<Msg?>(null) }
     val toastContext = LocalContext.current
     val withWifiPermission = rememberNearbyWifiPermission()
@@ -1513,6 +1534,24 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     LaunchedEffect(chatId, messages.size, inForeground) { repo.markRead(chatId) }
 
     Column(Modifier.fillMaxSize()) {
+        val sel = selected
+        if (sel != null) {
+            BackHandler { selected = null }
+            MessageActionBar(
+                repo, chatId, sel,
+                onClose = { selected = null },
+                onReply = {
+                    replyTo = it
+                    editing = null
+                },
+                onForward = { forwarding = it },
+                onEdit = {
+                    editing = it
+                    replyTo = null
+                    text = it.text
+                },
+            )
+        } else {
         Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
             Column(Modifier.weight(1f)) {
@@ -1554,6 +1593,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 ),
             )
         }
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
@@ -1569,6 +1609,12 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                     it,
                     senderName = repo.nameOf(it.senderId),
                     onLongPress = { m -> selected = m },
+                    selected = selected?.id == it.id,
+                    quoteName = it.qa?.let { a -> if (a == repo.myId) "You" else repo.nameOf(a) },
+                    onSwipeReply = { m ->
+                        replyTo = m
+                        editing = null
+                    },
                     progress = it.fid?.let { f -> fileProgress[f] },
                     thumbPath = it.fid?.let { f -> repo.thumbFile(f).absolutePath },
                     detail = it.fid?.let { f -> fileInfo[f] },
@@ -1596,13 +1642,11 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 modifier = Modifier.align(Alignment.End).padding(end = 20.dp),
             )
         }
-        if (editing != null) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Editing message", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                TextButton(onClick = {
-                    editing = null
-                    text = ""
-                }) { Text("Cancel") }
+        editing?.let { e -> ComposerBanner("Edit message", e.text) { editing = null; text = "" } }
+        if (editing == null) {
+            replyTo?.let { r ->
+                val q = repo.quoteFor(r)
+                ComposerBanner("Replying to " + (if (r.outgoing) "You" else repo.nameOf(q.authorHex)), q.text) { replyTo = null }
             }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1631,12 +1675,13 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                         repo.editMessage(chatId, target.id, text)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }
                         editing = null
                     } else {
-                        repo.sendGroupMessage(chatId, text)
+                        repo.sendGroupMessage(chatId, text, quote = replyTo?.let { repo.quoteFor(it) })
+                        replyTo = null
                     }
                     text = ""
                 },
                 enabled = text.isNotBlank(),
-            ) { Text("Send") }
+            ) { Text(if (editing != null) "Save" else "Send") }
         }
     }
 
@@ -1644,17 +1689,6 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
 
     // Group files run quietly in the background: progress is shown in the message, no popup.
 
-    selected?.let { m ->
-        MessageActionsDialog(
-            repo, chatId, m,
-            onDismiss = { selected = null },
-            onEdit = {
-                editing = it
-                text = it.text
-            },
-            onForward = { forwarding = it },
-        )
-    }
     forwarding?.let { m -> ForwardDialog(repo, m, onDismiss = { forwarding = null }) }
 
     if (confirmRemove) {
@@ -2314,6 +2348,9 @@ private fun Bubble(
     onFile: ((Msg, String) -> Unit)? = null,
     progress: Int? = null,
     thumbPath: String? = null,
+    selected: Boolean = false,
+    quoteName: String? = null,
+    onSwipeReply: ((Msg) -> Unit)? = null,
     detail: String? = null,
 ) {
     if (msg.system) {
@@ -2327,8 +2364,27 @@ private fun Bubble(
         return
     }
     val outgoing = msg.outgoing
+    var dx by remember(msg.id) { mutableStateOf(0f) }
+    val threshold = with(LocalDensity.current) { 56.dp.toPx() }
     Column(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent)
+            .offset { IntOffset(dx.toInt(), 0) }
+            .then(
+                if (onSwipeReply != null && !msg.deleted) {
+                    Modifier.pointerInput(msg.id) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (dx > threshold) onSwipeReply(msg)
+                                dx = 0f
+                            },
+                            onDragCancel = { dx = 0f },
+                        ) { _, amount -> dx = (dx + amount).coerceIn(0f, threshold * 1.6f) }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
     ) {
         if (senderName != null && !outgoing) {
@@ -2389,6 +2445,25 @@ private fun Bubble(
                 }
             } else {
                 Column {
+                    if (msg.qt != null) {
+                        val quoteColor = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                        Row(
+                            Modifier.padding(bottom = 4.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.12f))
+                                .height(IntrinsicSize.Min),
+                        ) {
+                            Box(Modifier.width(3.dp).fillMaxHeight().background(quoteColor))
+                            Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                Text(quoteName ?: "", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = quoteColor, maxLines = 1)
+                                Text(
+                                    msg.qt,
+                                    fontSize = 13.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = (if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.85f),
+                                )
+                            }
+                        }
+                    }
                     if (msg.fwd) {
                         val soft = (if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.65f)
                         Row(Modifier.padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2465,25 +2540,131 @@ private fun Bubble(
     }
 }
 
-/** What you can do with a message: react, forward, edit, delete. */
+private enum class Glyph { CLOSE, REPLY, COPY, FORWARD, EDIT, DELETE }
+
+/** Small line icons for the message action bar. */
 @Composable
-private fun MessageActionsDialog(
+private fun GlyphIcon(glyph: Glyph, tint: Color) {
+    Canvas(Modifier.size(22.dp)) {
+        scale(size.width / 24f, pivot = Offset.Zero) {
+            val line = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            fun path(build: Path.() -> Unit) = drawPath(Path().apply(build), tint, style = line)
+            when (glyph) {
+                Glyph.CLOSE -> {
+                    drawLine(tint, Offset(5f, 5f), Offset(19f, 19f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(19f, 5f), Offset(5f, 19f), strokeWidth = 2f, cap = StrokeCap.Round)
+                }
+                Glyph.REPLY -> {
+                    path { moveTo(20f, 20f); cubicTo(20f, 12f, 15f, 10f, 5f, 10f) }
+                    path { moveTo(10f, 4f); lineTo(4f, 10f); lineTo(10f, 16f) }
+                }
+                Glyph.FORWARD -> {
+                    path { moveTo(4f, 20f); cubicTo(4f, 12f, 9f, 10f, 19f, 10f) }
+                    path { moveTo(14f, 4f); lineTo(20f, 10f); lineTo(14f, 16f) }
+                }
+                Glyph.COPY -> {
+                    path { moveTo(9f, 9f); lineTo(20f, 9f); lineTo(20f, 20f); lineTo(9f, 20f); close() }
+                    path { moveTo(15f, 9f); lineTo(15f, 4f); lineTo(4f, 4f); lineTo(4f, 15f); lineTo(9f, 15f) }
+                }
+                Glyph.EDIT -> {
+                    path { moveTo(4f, 20f); lineTo(5f, 15f); lineTo(16f, 4f); lineTo(20f, 8f); lineTo(9f, 19f); close() }
+                    drawLine(tint, Offset(13f, 7f), Offset(17f, 11f), strokeWidth = 2f, cap = StrokeCap.Round)
+                }
+                Glyph.DELETE -> {
+                    drawLine(tint, Offset(4f, 7f), Offset(20f, 7f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    path { moveTo(9f, 7f); lineTo(9f, 4f); lineTo(15f, 4f); lineTo(15f, 7f) }
+                    path { moveTo(6f, 7f); lineTo(7f, 20f); lineTo(17f, 20f); lineTo(18f, 7f) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Replaces the chat header while a message is selected: close, reply, copy, forward, edit and delete as icons, with the
+ * reaction choices under them (like WhatsApp). Every action closes the selection.
+ */
+@Composable
+private fun MessageActionBar(
     repo: Repository,
     chatId: String,
     msg: Msg,
-    onDismiss: () -> Unit,
-    onEdit: (Msg) -> Unit,
+    onClose: () -> Unit,
+    onReply: (Msg) -> Unit,
     onForward: (Msg) -> Unit,
+    onEdit: (Msg) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val mine = msg.outgoing
     val changeable = repo.canChange(msg)
     var confirmDelete by remember { mutableStateOf(false) }
+    val tint = MaterialTheme.colorScheme.onSurface
+    val canForward = msg.fid == null || (!mine && msg.fstate == FileState.DONE && msg.fpath != null)
+
+    @Composable
+    fun Action(glyph: Glyph, label: String, color: Color = tint, onClick: () -> Unit) {
+        Box(
+            Modifier.size(48.dp).clickable(onClick = onClick).semantics { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) { GlyphIcon(glyph, color) }
+    }
+
+    Column {
+        Row(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Action(Glyph.CLOSE, "Close", onClick = onClose)
+            Spacer(Modifier.weight(1f))
+            if (!msg.deleted) {
+                Action(Glyph.REPLY, "Reply") {
+                    onReply(msg)
+                    onClose()
+                }
+                // a file has no text to copy: copy its name instead of the clip mark line
+                Action(Glyph.COPY, "Copy") {
+                    clipboard.setText(AnnotatedString(if (msg.fid != null) (msg.fname ?: msg.text) else msg.text))
+                    Toast.makeText(context, if (msg.fid != null) "File name copied" else "Copied", Toast.LENGTH_SHORT).show()
+                    onClose()
+                }
+                if (canForward) {
+                    Action(Glyph.FORWARD, "Forward") {
+                        onForward(msg)
+                        onClose()
+                    }
+                }
+                if (mine && changeable) {
+                    Action(Glyph.EDIT, "Edit") {
+                        onEdit(msg)
+                        onClose()
+                    }
+                }
+            }
+            Action(Glyph.DELETE, "Delete", MaterialTheme.colorScheme.error) { confirmDelete = true }
+        }
+        if (!msg.deleted) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center) {
+                Row(Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 6.dp)) {
+                    reactionChoices.forEach { e ->
+                        Box(
+                            Modifier.clip(CircleShape)
+                                .background(if (msg.reactions[repo.myId] == e) MaterialTheme.colorScheme.outline else Color.Transparent)
+                                .clickable {
+                                    repo.react(chatId, msg.id, e)
+                                    onClose()
+                                }.padding(8.dp),
+                        ) { Text(e, fontSize = 22.sp) }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+    }
 
     if (confirmDelete) {
         AlertDialog(
-            onDismissRequest = onDismiss,
+            onDismissRequest = { confirmDelete = false },
             title = { Text("Delete message?") },
             text = { Text("Choose who it is removed for.") },
             confirmButton = {
@@ -2491,64 +2672,37 @@ private fun MessageActionsDialog(
                     if (changeable) {
                         TextButton(onClick = {
                             repo.deleteForEveryone(chatId, msg.id)?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
-                            onDismiss()
+                            onClose()
                         }) { Text("Delete for everyone", color = MaterialTheme.colorScheme.error) }
                     }
                     TextButton(onClick = {
                         repo.deleteForMe(chatId, msg.id)
-                        onDismiss()
+                        onClose()
                     }) { Text("Delete for me") }
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
                 }
             },
         )
-        return
     }
+}
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {},
-        text = {
-            Column {
-                if (!msg.deleted) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        reactionChoices.forEach { e ->
-                            Box(
-                                Modifier.clip(CircleShape)
-                                    .background(if (msg.reactions[repo.myId] == e) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                                    .clickable {
-                                        repo.react(chatId, msg.id, e)
-                                        onDismiss()
-                                    }.padding(6.dp),
-                            ) { Text(e, fontSize = 24.sp) }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    // a file has no text to copy: copy its name instead of the clip mark line
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(if (msg.fid != null) (msg.fname ?: msg.text) else msg.text))
-                        onDismiss()
-                    }) { Text(if (msg.fid != null) "Copy file name" else "Copy") }
-                    if (msg.fid == null || (!mine && msg.fstate == FileState.DONE && msg.fpath != null)) {
-                        TextButton(onClick = {
-                            onDismiss()
-                            onForward(msg)
-                        }) { Text("Forward") }
-                    }
-                    if (mine && changeable) {
-                        TextButton(onClick = {
-                            onDismiss()
-                            onEdit(msg)
-                        }) { Text("Edit") }
-                    }
-                }
-                TextButton(onClick = { confirmDelete = true }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
-                }
-            }
-        },
-    )
+/** The bar above the message box while replying or editing: the message in question and a close button. */
+@Composable
+private fun ComposerBanner(title: String, body: String, onClose: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant).height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            Text(body, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(onClick = onClose, contentPadding = PaddingValues(horizontal = 10.dp)) {
+            GlyphIcon(Glyph.CLOSE, MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 /** Pick one or more contacts or groups to send a copy of the message (or the file) to. */
@@ -2697,10 +2851,11 @@ private val guideTopics = listOf(
     GuideTopic(
         "Message actions",
         listOf(
-            "Press and hold a message to open its menu.",
+            "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X or press Back to close.",
+            "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",
             "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",
             "Copy: copies the text (for a file, its name). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself cannot be forwarded from here.",
-            "Edit: change your own message. Shows an edited tag. Works for 24 hours.",
+            "Edit: change your own message. An Edit message bar appears above the box; change the text and tap Save (X cancels). Shows an edited tag. Works for 24 hours.",
             "Delete for everyone: removes your own message for both of you and shows This message was deleted. Works for 24 hours.",
             "Delete for me: removes a message only on your phone.",
             "Edit and Delete for everyone need the other person to have the latest version of the app, and to be in range or reachable by relay.",
