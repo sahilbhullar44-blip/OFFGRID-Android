@@ -615,6 +615,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             _fileProgress.update { it + (fileId to percent) }
         }
 
+        override fun onLink(fileId: String, quality: Int) {
+            _fileLink.update { it + (fileId to quality) }
+        }
+
         override fun onMemberSent(fileId: String, memberId: String) {
             handler.post { groupFileMember(fileId, memberId, "done") }
         }
@@ -890,6 +894,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     private val groupFiles = HashMap<String, GroupFile>()
     private val _fileInfo = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _fileLink = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** Per file: which radio the transfer runs on (0 Bluetooth low energy, 1 Bluetooth, 2 Wi-Fi). */
+    val fileLink: StateFlow<Map<String, Int>> = _fileLink.asStateFlow()
     /** File id to a short status for group files we are sending, such as "2 of 3 received". */
     val fileInfo: StateFlow<Map<String, String>> = _fileInfo.asStateFlow()
 

@@ -37,6 +37,9 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         /** 0..100 while bytes are moving. */
         fun onProgress(fileId: String, percent: Int)
 
+        /** Which radio the link uses: 0 Bluetooth low energy, 1 Bluetooth, 2 Wi-Fi (the fast one). */
+        fun onLink(fileId: String, quality: Int)
+
         /** Group file, sender side: one member has the whole file / their transfer broke. */
         fun onMemberSent(fileId: String, memberId: String)
 
@@ -166,6 +169,15 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 if (result.status.isSuccess) client.stopAdvertising() else fail(fileId)
             }
 
+            override fun onBandwidthChanged(endpointId: String, info: com.google.android.gms.nearby.connection.BandwidthInfo) {
+                val q = when (info.quality) {
+                    com.google.android.gms.nearby.connection.BandwidthInfo.Quality.HIGH -> 2
+                    com.google.android.gms.nearby.connection.BandwidthInfo.Quality.MEDIUM -> 1
+                    else -> 0
+                }
+                main.post { listener.onLink(fileId, q) }
+            }
+
             override fun onDisconnected(endpointId: String) {}
         }
         val options = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()
@@ -209,6 +221,15 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 } else {
                     fail(fileId)
                 }
+            }
+
+            override fun onBandwidthChanged(endpointId: String, info: com.google.android.gms.nearby.connection.BandwidthInfo) {
+                val q = when (info.quality) {
+                    com.google.android.gms.nearby.connection.BandwidthInfo.Quality.HIGH -> 2
+                    com.google.android.gms.nearby.connection.BandwidthInfo.Quality.MEDIUM -> 1
+                    else -> 0
+                }
+                main.post { listener.onLink(fileId, q) }
             }
 
             override fun onDisconnected(endpointId: String) {}
