@@ -88,6 +88,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -153,6 +154,9 @@ private sealed interface Screen {
     object Chats : Screen
     object Me : Screen
     object Settings : Screen
+    object Blocked : Screen
+    object Backup : Screen
+    object Restore : Screen
     object Nearby : Screen
     class Chat(val id: String) : Screen
     class Request(val id: String) : Screen
@@ -402,6 +406,19 @@ private fun PermissionGate(content: @Composable () -> Unit) {
 private fun Shell(repo: Repository) {
     val context = LocalContext.current
     var screen by remember { mutableStateOf<Screen>(Screen.Chats) }
+    // the screens we came from, so Back (button or gesture) returns to the previous screen like a stack
+    val backStack = remember { mutableStateListOf<Screen>() }
+    fun open(next: Screen) {
+        backStack.add(screen)
+        screen = next
+    }
+    fun back() {
+        screen = if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) else Screen.Chats
+    }
+    fun tab(next: Screen) {
+        backStack.clear()
+        screen = next
+    }
     val bluetoothOn by rememberBluetoothOn()
     val enableBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
     val scan = rememberCardScanner { text ->
@@ -409,18 +426,23 @@ private fun Shell(repo: Repository) {
         Toast.makeText(context, error ?: "Contact added", Toast.LENGTH_SHORT).show()
     }
 
-    BackHandler(enabled = screen !is Screen.Chats) { screen = Screen.Chats }
+    BackHandler(enabled = screen !is Screen.Chats || backStack.isNotEmpty()) { back() }
     LaunchedEffect(Unit) {
         repo.notice.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
 
-    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    // Notifications, and what a file needs to arrive by itself in the background (location, nearby Wi-Fi).
+    // Without these a phone could never take a group file on its own, so ask for them once, up front.
+    val askExtras = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val wanted = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 33) {
+            wanted += Manifest.permission.POST_NOTIFICATIONS
+            wanted += Manifest.permission.NEARBY_WIFI_DEVICES
         }
+        wanted += Manifest.permission.ACCESS_FINE_LOCATION
+        val missing = wanted.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) askExtras.launch(missing.toTypedArray())
     }
     val meshError by repo.meshError.collectAsState()
     var notificationsOn by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
@@ -462,35 +484,47 @@ private fun Shell(repo: Repository) {
             when (val s = screen) {
                 is Screen.Chats -> ChatsScreen(
                     repo,
-                    onOpen = { screen = Screen.Chat(it) },
+                    onOpen = { open(Screen.Chat(it)) },
                     onScan = scan,
-                    onNearby = { screen = Screen.Nearby },
-                    onRequest = { screen = Screen.Request(it) },
-                    onOpenGroup = { screen = Screen.GroupChat(it) },
-                    onBell = { screen = Screen.Notifications },
+                    onNearby = { open(Screen.Nearby) },
+                    onRequest = { open(Screen.Request(it)) },
+                    onOpenGroup = { open(Screen.GroupChat(it)) },
+                    onBell = { open(Screen.Notifications) },
                 )
                 is Screen.Me -> MeScreen(repo, onScan = scan)
-                is Screen.Settings -> SettingsScreen(repo, onGuide = { screen = Screen.Guide })
+                is Screen.Settings -> SettingsScreen(
+                    repo,
+                    onGuide = { open(Screen.Guide) },
+                    onBlocked = { open(Screen.Blocked) },
+                    onBackup = { open(Screen.Backup) },
+                    onRestore = { open(Screen.Restore) },
+                )
+                is Screen.Blocked -> BlockedScreen(repo, onBack = { back() })
+                is Screen.Backup -> BackupScreen(repo, onBack = { back() })
+                is Screen.Restore -> RestoreScreen(repo, onBack = { back() })
                 is Screen.Notifications -> NotificationsScreen(
                     repo,
-                    onBack = { screen = Screen.Chats },
-                    onOpenChat = { screen = Screen.Chat(it) },
-                    onOpenGroup = { screen = Screen.GroupChat(it) },
-                    onOpenRequest = { screen = Screen.Request(it) },
+                    onBack = { back() },
+                    onOpenChat = { open(Screen.Chat(it)) },
+                    onOpenGroup = { open(Screen.GroupChat(it)) },
+                    onOpenRequest = { open(Screen.Request(it)) },
                 )
-                is Screen.Guide -> GuideScreen(onBack = { screen = Screen.Settings })
+                is Screen.Guide -> GuideScreen(onBack = { back() })
                 is Screen.Nearby -> NearbyScreen(
                     repo,
-                    onBack = { screen = Screen.Chats },
-                    onOpenChat = { screen = Screen.Chat(it) },
+                    onBack = { back() },
+                    onOpenChat = { open(Screen.Chat(it)) },
                 )
-                is Screen.Chat -> ChatScreen(repo, s.id, onBack = { screen = Screen.Chats })
-                is Screen.GroupChat -> GroupChatScreen(repo, s.id, onBack = { screen = Screen.Chats })
+                is Screen.Chat -> ChatScreen(repo, s.id, onBack = { back() })
+                is Screen.GroupChat -> GroupChatScreen(repo, s.id, onBack = { back() })
                 is Screen.Request -> RequestScreen(
                     repo,
                     s.id,
-                    onBack = { screen = Screen.Chats },
-                    onAccepted = { screen = Screen.Chat(it) },
+                    onBack = { back() },
+                    onAccepted = {
+                        backStack.removeAll { st -> st is Screen.Request }
+                        screen = Screen.Chat(it)
+                    },
                 )
             }
         }
@@ -500,9 +534,9 @@ private fun Shell(repo: Repository) {
                 val allMessages by repo.messages.collectAsState()
                 val readTimes by repo.readAt.collectAsState()
                 val totalUnread = allMessages.entries.sumOf { (id, list) -> unreadCount(list, readTimes[id] ?: 0L) }
-                TabButton("Chats", screen is Screen.Chats, Modifier.weight(1f), badge = totalUnread) { screen = Screen.Chats }
-                TabButton("Me", screen is Screen.Me, Modifier.weight(1f)) { screen = Screen.Me }
-                TabButton("Settings", screen is Screen.Settings, Modifier.weight(1f)) { screen = Screen.Settings }
+                TabButton("Chats", screen is Screen.Chats, Modifier.weight(1f), badge = totalUnread) { tab(Screen.Chats) }
+                TabButton("Me", screen is Screen.Me, Modifier.weight(1f)) { tab(Screen.Me) }
+                TabButton("Settings", screen is Screen.Settings, Modifier.weight(1f)) { tab(Screen.Settings) }
             }
         }
     }
@@ -544,11 +578,20 @@ private fun TabButton(label: String, active: Boolean, modifier: Modifier, badge:
                             tint, style = line,
                         )
                     } else if (label == "Settings") {
-                        // three sliders
-                        for ((y, x) in listOf(6f to 15f, 12f to 8f, 18f to 16f)) {
-                            drawLine(tint, Offset(3f, y), Offset(21f, y), strokeWidth = 2f, cap = StrokeCap.Round)
-                            drawCircle(tint, radius = 3.2f, center = Offset(x, y), style = line)
+                        // a gear: eight teeth around a round body, with a hole in the middle
+                        val gear = Path()
+                        for (k in 0 until 8) {
+                            val base = Math.toRadians(k * 45.0)
+                            for ((da, r) in listOf(-15.0 to 7.6f, -9.0 to 10.4f, 9.0 to 10.4f, 15.0 to 7.6f)) {
+                                val a = base + Math.toRadians(da)
+                                val x = 12f + r * Math.cos(a).toFloat()
+                                val y = 12f + r * Math.sin(a).toFloat()
+                                if (k == 0 && da == -15.0) gear.moveTo(x, y) else gear.lineTo(x, y)
+                            }
                         }
+                        gear.close()
+                        drawPath(gear, tint, style = line)
+                        drawCircle(tint, radius = 3.2f, center = Offset(12f, 12f), style = line)
                     } else {
                         // a person
                         drawCircle(tint, radius = 4.5f, center = Offset(12f, 8f), style = line)
@@ -936,8 +979,10 @@ private fun ChatsScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeToDeleteRow(onDelete: () -> Unit, muted: Boolean = false, onMute: () -> Unit = {}, content: @Composable () -> Unit) {
+    val swipeHaptic = LocalHapticFeedback.current
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
+            if (value != SwipeToDismissBoxValue.Settled) buzz(swipeHaptic)
             if (value == SwipeToDismissBoxValue.StartToEnd) onDelete()
             if (value == SwipeToDismissBoxValue.EndToStart) onMute()
             false // always spring back; the dialog decides
@@ -1964,101 +2009,6 @@ private fun NewGroupDialog(repo: Repository, onDismiss: () -> Unit, onCreated: (
 }
 
 @Composable
-private fun BlockedDialog(repo: Repository, onDismiss: () -> Unit) {
-    val blocked by repo.blocked.collectAsState()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Blocked people") },
-        text = {
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                if (blocked.isEmpty()) Text("No one is blocked.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                blocked.forEach { (id, name) ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                            Text(name.ifEmpty { "Unknown" }, fontWeight = FontWeight.Medium)
-                            Text("Code ${id.take(8)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = { repo.unblock(id) }) { Text("Unblock") }
-                    }
-                }
-                if (blocked.isNotEmpty()) {
-                    Text(
-                        "After you unblock, they can send you a message request again.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
-}
-
-@Composable
-private fun BackupDialog(repo: Repository, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
-    var pass by remember { mutableStateOf("") }
-    var again by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("Back up my identity") },
-        text = {
-            Column {
-                Text(
-                    "Creates a code with your key, name, contacts and groups, locked with a passphrase. " +
-                        "Keep the code and the passphrase safe: anyone who has both can pretend to be you. " +
-                        "Chats are not included.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                TextField(
-                    value = pass, onValueChange = { pass = it },
-                    placeholder = { Text("Passphrase (${Backup.MIN_PASSPHRASE}+ characters)") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                    colors = fieldColors(), shape = RoundedCornerShape(12.dp),
-                )
-                Spacer(Modifier.height(8.dp))
-                TextField(
-                    value = again, onValueChange = { again = it },
-                    placeholder = { Text("Passphrase again") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                    colors = fieldColors(), shape = RoundedCornerShape(12.dp),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !busy && pass.length >= Backup.MIN_PASSPHRASE && pass == again,
-                onClick = {
-                    busy = true
-                    scope.launch {
-                        val code = withContext(Dispatchers.Default) { repo.createBackup(pass) }
-                        clipboard.setText(AnnotatedString(code))
-                        Toast.makeText(context, "Backup code copied", Toast.LENGTH_SHORT).show()
-                        try {
-                            context.startActivity(
-                                Intent.createChooser(
-                                    Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code),
-                                    "Save your backup code",
-                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        } catch (_: Exception) {
-                        }
-                        onDismiss()
-                    }
-                },
-            ) { Text(if (busy) "Working…" else "Create backup") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } },
-    )
-}
-
-@Composable
 private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2608,7 +2558,7 @@ private fun Bubble(
         }
         if (selected && onReact != null && !msg.deleted) {
             // floats above the message instead of pushing the chat around, and stays out of the highlighted band
-            val lift = with(LocalDensity.current) { 56.dp.roundToPx() }
+            val lift = with(LocalDensity.current) { 46.dp.roundToPx() }
             androidx.compose.ui.window.Popup(
                 alignment = if (outgoing) Alignment.TopEnd else Alignment.TopStart,
                 offset = IntOffset(0, -lift),
@@ -2696,6 +2646,7 @@ private fun Bubble(
                     if (preview == null || msg.fstate == FileState.DONE) {
                         Text(
                             msg.fname ?: msg.text,
+                            modifier = if (preview != null) Modifier.padding(start = 6.dp, top = 2.dp) else Modifier,
                             fontSize = if (preview != null) 12.sp else 16.sp,
                             maxLines = 2,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -3163,9 +3114,19 @@ private val guideTopics = listOf(
         ),
     ),
     GuideTopic(
+        "Settings and screens",
+        listOf(
+            "The bottom bar has three icons: Chats (speech bubble), Me (profile) and Settings (gear).",
+            "Settings holds: Vibration feedback, How to use, Blocked people, Back up identity, Restore backup and Support. Each one opens as its own screen. Blocked people shows the whole list there, with Unblock next to each name.",
+            "Me shows your name, QR code, Scan a contact, Copy my code, Send SOS and the app Version.",
+            "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
+        ),
+    ),
+    GuideTopic(
         "Keep it running",
         listOf(
-            "Allow Nearby devices, Location and Notifications when asked. Sending files asks for Nearby devices once more.",
+            "Allow Nearby devices, Location, Nearby Wi-Fi devices and Notifications when asked (the app asks once at the start). Without them a phone cannot take a group file by itself.",
+            "For files to arrive on their own keep Bluetooth and Wi-Fi on (and Location on Android 12 or older). The phone takes a group file the moment the sender is near, even if you swiped the app away.",
             "Keep Bluetooth on. A banner appears if it is off.",
             "Leave the OFFGRID notification alone. It keeps the app alive in the background so it can relay messages. Do not force stop the app.",
             "Swiping OFFGRID away from recent apps is fine: it restarts by itself and files still on offer carry on. Some phones (Xiaomi, Oppo, Vivo, Realme, Samsung) refuse that. There, set Battery to No restrictions and turn Autostart on for OFFGRID.",
@@ -3176,6 +3137,7 @@ private val guideTopics = listOf(
         "Find and add people",
         listOf(
             "Chats, then the \"nearby\" count: lists phones in range that run OFFGRID. Tap a name to message them. They get a message request.",
+            "While OFFGRID is open on screen it searches for people at full speed, so nearby phones show up within seconds. In the background it searches more gently to save battery.",
             "Message requests: when someone not in your contacts writes to you, open the request and tap Accept or Block.",
             "QR code: in Me, show your code. A friend taps + at the top right, then Scan QR. Or use Copy my code as text and paste it there on their phone.",
             "Both phones need each other as contacts before they can chat after the first message request.",
@@ -3189,7 +3151,7 @@ private val guideTopics = listOf(
             "Press and hold a message to reply, copy, forward, edit, delete or react. See Message actions. Swipe a message to the right to reply quickly.",
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "While someone is typing you see typing… under their name. In a group it shows who is typing, such as Amit and Riya are typing…. It only shows for people in range.",
-            "A number on a chat shows unread messages. At the bottom there are three icons: Chats (a speech bubble, with the total unread as a small badge), Me (your profile, QR code and SOS) and Settings (sliders: vibration, How to use, blocked people, backup and restore, support). Notifications list the latest unread messages.",
+            "A number on a chat shows unread messages. At the bottom there are three icons: Chats (a speech bubble, with the total unread as a small badge), Me (your profile, QR code and SOS) and Settings (a gear: vibration, How to use, blocked people, backup and restore, support). Notifications list the latest unread messages.",
             "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. A short message tells you which one happened, and a muted chat shows a small grey crossed bell under its time. Works for contacts and groups.",
         ),
     ),
@@ -3211,7 +3173,7 @@ private val guideTopics = listOf(
         "Message actions",
         listOf(
             "Photos: a picture shows without a coloured bubble, with the time in a small tag on it. Tap it to see it full screen in its real shape, never stretched. At the bottom there is a download icon: on a photo that is on your phone it saves the file to Downloads/OFFGRID; on a photo you have not received yet it starts the download. Open sends it to another app. A photo you sent can be viewed too, even before the others have it. Until a photo is downloaded you see its small preview.",
-            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close. The phone gives a short vibration when you press and hold, swipe to reply, tap Forward or pick a reaction. Settings (the sliders icon at the bottom), then Vibration feedback switches it off.",
+            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close. The phone gives a short vibration when you press and hold, swipe to reply, swipe a chat to mute or delete, tap Forward, pick a reaction or tap the bottom bar. Settings (the gear icon at the bottom), then Vibration feedback switches it off.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes. The time and ticks sit at the bottom right inside each message, time first and then the ticks; two ticks mean delivered and light blue means seen.",
             "React: pick one of the six emojis above the selected message, or tap + for 48 more. Tap the same one again to remove it. Everyone in the chat sees reactions.",
             "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself can be forwarded too, as long as you have not deleted that message.",
@@ -3227,7 +3189,7 @@ private val guideTopics = listOf(
             "In any chat tap the paperclip, then pick a photo, video, PDF or any file. There is no size limit.",
             "The first time, allow the nearby permissions. Turn on Wi-Fi and Bluetooth (and Location on older phones). Wi-Fi does not need to be connected to a network. If something is off, the app tells you and opens the right settings page. When you come back, it carries on.",
             "One-to-one chat: the other person sees the file and taps Accept. Group chat: it reaches every member by itself, so they only need to open it. A member whose Wi-Fi, Bluetooth or permissions are off sees an Accept button instead.",
-            "One-to-one: a radar screen shows the progress. Tap Hide to keep chatting, it carries on in the background. Cancel stops it on both phones.",
+            "One-to-one: a radar screen shows the progress. It says Connecting while the phones find each other, then the percentage as soon as they are connected. Tap Hide to keep chatting, it carries on in the background. Cancel stops it on both phones.",
             "In a group there is no popup. The file stays on offer for a day. Members who are near get it now, and the others get it by themselves as soon as their phone comes near yours (keep the app running). The message shows how many have it, such as 2 of 3 received. Each member sees the file once.",
 "Keep the phones close (a few metres) and the app open until it finishes. The file goes straight between the phones over Wi-Fi Direct, encrypted, with no internet. Bluetooth is only used to find each other.",
             "Photos, videos and PDFs show a preview in the chat. Tap a photo to see it full screen in its real shape. The download icon saves the file to Downloads/OFFGRID (or starts the download if it has not arrived). Open shows it in another app. Under a finished file, Open and Save do the same. Other files show only the name.",
@@ -3327,14 +3289,11 @@ private fun GuideScreen(onBack: () -> Unit) {
 // ------------------------------------------------------------------ me
 
 @Composable
-private fun SettingsScreen(repo: Repository, onGuide: () -> Unit) {
+private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () -> Unit, onBackup: () -> Unit, onRestore: () -> Unit) {
     val vibrationOn by repo.haptics.collectAsState()
     val settingHaptic = LocalHapticFeedback.current
     val context = LocalContext.current
-    var showBackup by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
-    var showRestore by remember { mutableStateOf(false) }
-    var showBlocked by remember { mutableStateOf(false) }
 
     @Composable
     fun SettingRow(title: String, subtitle: String, onClick: () -> Unit) {
@@ -3352,7 +3311,7 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("Vibration feedback", fontSize = 16.sp)
                 Text(
-                    "A short vibration on press and hold, swipe to reply, Forward, reactions and the bottom bar.",
+                    "A short vibration on press and hold, swipe, mute, Forward, reactions and the bottom bar.",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -3364,8 +3323,8 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit) {
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
         SettingRow("How to use", "Step by step help for every feature.", onGuide)
-        SettingRow("Blocked people", "See who you blocked, and unblock them.") { showBlocked = true }
-        SettingRow("Back up identity", "Save your key, name, contacts and groups behind a passphrase.") { showBackup = true }
+        SettingRow("Blocked people", "See who you blocked, and unblock them.", onBlocked)
+        SettingRow("Back up identity", "Save your key, name, contacts and groups behind a passphrase.", onBackup)
         SettingRow("Restore backup", "Bring your identity back after a reinstall or on a new phone.") { confirmRestore = true }
         SettingRow("Support (Instagram)", "Opens the support page. Needs internet.") {
             try {
@@ -3374,21 +3333,8 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit) {
                 Toast.makeText(context, "Could not open the link. It needs internet.", Toast.LENGTH_LONG).show()
             }
         }
-        val version = remember {
-            try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-            } catch (e: Exception) {
-                ""
-            }
-        }
-        if (version.isNotEmpty()) {
-            Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp))
-        }
     }
 
-    if (showBackup) BackupDialog(repo, onDismiss = { showBackup = false })
-    if (showBlocked) BlockedDialog(repo, onDismiss = { showBlocked = false })
-    if (showRestore) RestoreDialog(repo, onDismiss = { showRestore = false })
     if (confirmRestore) {
         AlertDialog(
             onDismissRequest = { confirmRestore = false },
@@ -3397,11 +3343,161 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmRestore = false
-                    showRestore = true
+                    onRestore()
                 }) { Text("Continue", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** The top of a screen opened from Settings: a back arrow and a title. */
+@Composable
+private fun SubHeader(title: String, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
+        Text(title, fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+}
+
+@Composable
+private fun BlockedScreen(repo: Repository, onBack: () -> Unit) {
+    val blocked by repo.blocked.collectAsState()
+    Column(Modifier.fillMaxSize()) {
+        SubHeader("Blocked people", onBack)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+            if (blocked.isEmpty()) {
+                Text("No one is blocked.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
+            }
+            blocked.forEach { (id, name) ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                        Text(name.ifEmpty { "Unknown" }, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text("Code ${id.take(8)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { repo.unblock(id) }) { Text("Unblock") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            }
+            if (blocked.isNotEmpty()) {
+                Text(
+                    "After you unblock, they can send you a message request again.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupScreen(repo: Repository, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var pass by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        SubHeader("Back up identity") { if (!busy) onBack() }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+            Text(
+                "Creates a code with your key, name, contacts and groups, locked with a passphrase. " +
+                    "Keep the code and the passphrase safe: anyone who has both can pretend to be you. " +
+                    "Chats, files, favorites, lists and pins are not included.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            TextField(
+                value = pass, onValueChange = { pass = it },
+                placeholder = { Text("Passphrase (${Backup.MIN_PASSPHRASE}+ characters)") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                colors = fieldColors(), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            TextField(
+                value = again, onValueChange = { again = it },
+                placeholder = { Text("Passphrase again") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                colors = fieldColors(), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(
+                enabled = !busy && pass.length >= Backup.MIN_PASSPHRASE && pass == again,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        val code = withContext(Dispatchers.Default) { repo.createBackup(pass) }
+                        clipboard.setText(AnnotatedString(code))
+                        Toast.makeText(context, "Backup code copied", Toast.LENGTH_SHORT).show()
+                        try {
+                            context.startActivity(
+                                Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code),
+                                    "Save your backup code",
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        } catch (_: Exception) {
+                        }
+                        busy = false
+                        onBack()
+                    }
+                },
+            ) { Text(if (busy) "Working…" else "Create backup") }
+        }
+    }
+}
+
+@Composable
+private fun RestoreScreen(repo: Repository, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var code by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        SubHeader("Restore backup") { if (!busy) onBack() }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+            Text(
+                "Paste your backup code and its passphrase. OFFGRID closes afterwards: open it again.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            TextField(
+                value = code, onValueChange = { code = it },
+                placeholder = { Text("offgrid-backup:1:…") },
+                singleLine = true, colors = fieldColors(), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            TextField(
+                value = pass, onValueChange = { pass = it },
+                placeholder = { Text("Passphrase") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                colors = fieldColors(), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(
+                enabled = !busy && code.isNotBlank() && pass.isNotEmpty(),
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        val error = withContext(Dispatchers.Default) { repo.restoreBackup(pass, code) }
+                        if (error != null) {
+                            busy = false
+                            Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, "Restored. Open OFFGRID again.", Toast.LENGTH_LONG).show()
+                            delay(1500)
+                            exitProcess(0)
+                        }
+                    }
+                },
+            ) { Text(if (busy) "Working…" else "Restore") }
+        }
     }
 }
 
@@ -3459,6 +3555,17 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
             )
         }
 
+        Spacer(Modifier.height(32.dp))
+        val version = remember {
+            try {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+            } catch (e: Exception) {
+                ""
+            }
+        }
+        if (version.isNotEmpty()) {
+            Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 
     }

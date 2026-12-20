@@ -63,6 +63,11 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         if (!active.containsKey(fileId)) return
         active.remove(fileId)?.let { main.removeCallbacks(it) }
         arm(fileId)
+        // connected: show 0% straight away instead of staying on "Connecting"
+        if (lastPercent[fileId] == null) {
+            lastPercent[fileId] = 0
+            listener.onProgress(fileId, 0)
+        }
     }
 
     /** Bytes are still moving: start the quiet-time clock again and report the percentage. */

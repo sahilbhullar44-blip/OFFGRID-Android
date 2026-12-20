@@ -60,6 +60,7 @@ class MeshService : Service() {
         val t = BleTransport(applicationContext, repo.identity.id, repo)
         transport = t
         repo.transport = t
+        t.setFast(repo.appInForeground)
         ContextCompat.registerReceiver(
             this, bluetoothReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
             ContextCompat.RECEIVER_NOT_EXPORTED,

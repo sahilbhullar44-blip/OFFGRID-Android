@@ -98,6 +98,38 @@ class BleTransport(
 
     fun isRunning(): Boolean = running
 
+    @Volatile
+    private var fast = false
+
+    /**
+     * While the app is open on screen, scan and advertise at full speed so people nearby show up in seconds.
+     * In the background it goes back to the gentler mode that saves battery.
+     */
+    fun setFast(on: Boolean) {
+        handler.post {
+            if (fast == on) return@post
+            fast = on
+            if (!running) return@post
+            val adapter = manager.adapter ?: return@post
+            try {
+                adapter.bluetoothLeScanner?.stopScan(scanCallback)
+            } catch (e: Exception) {
+                Log.w(TAG, "stopScan", e)
+            }
+            try {
+                adapter.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
+            } catch (e: Exception) {
+                Log.w(TAG, "stopAdvertising", e)
+            }
+            try {
+                startScan(adapter)
+                startAdvertising()
+            } catch (e: Exception) {
+                Log.w(TAG, "restart for speed", e)
+            }
+        }
+    }
+
     fun start() {
         handler.post { startInternal() }
     }
@@ -199,7 +231,7 @@ class BleTransport(
             return
         }
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setAdvertiseMode(if (fast) AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY else AdvertiseSettings.ADVERTISE_MODE_BALANCED)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(true)
             .setTimeout(0)
@@ -296,7 +328,7 @@ class BleTransport(
             return
         }
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+        val settings = ScanSettings.Builder().setScanMode(if (fast) ScanSettings.SCAN_MODE_LOW_LATENCY else ScanSettings.SCAN_MODE_BALANCED).build()
         scanner.startScan(listOf(filter), settings, scanCallback)
     }
 

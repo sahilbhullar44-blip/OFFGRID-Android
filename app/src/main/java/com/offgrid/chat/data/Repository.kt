@@ -81,6 +81,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         get() = _foreground.value
         set(value) {
             _foreground.value = value
+            transport?.setFast(value) // fast Bluetooth discovery only while the app is on screen
         }
 
     /** Set while a backup is being restored so nothing overwrites the restored files. */
