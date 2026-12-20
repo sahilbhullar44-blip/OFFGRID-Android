@@ -147,6 +147,11 @@ class Storage(private val dir: File) {
         return (0 until a.length()).map { a.getString(it) }.toSet()
     }
 
+    fun loadPinned(): List<String> {
+        val a = listsJson().optJSONArray("pin") ?: return emptyList()
+        return (0 until a.length()).map { a.getString(it) }
+    }
+
     fun loadLists(): List<ChatList> {
         val a = listsJson().optJSONArray("lists") ?: return emptyList()
         return (0 until a.length()).map {
@@ -156,10 +161,11 @@ class Storage(private val dir: File) {
         }
     }
 
-    fun saveLists(favorites: Set<String>, lists: List<ChatList>) = write(
+    fun saveLists(favorites: Set<String>, lists: List<ChatList>, pinned: List<String>) = write(
         "lists.json",
         JSONObject()
             .put("fav", JSONArray(favorites.toList()))
+            .put("pin", JSONArray(pinned))
             .put(
                 "lists",
                 JSONArray().also { arr -> lists.forEach { arr.put(JSONObject().put("name", it.name).put("ids", JSONArray(it.ids.toList()))) } },

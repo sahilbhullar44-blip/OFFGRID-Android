@@ -623,6 +623,7 @@ private fun ChatsScreen(
     var showAdd by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<Contact?>(null) }
     val favorites by repo.favorites.collectAsState()
+    val pinned by repo.pinned.collectAsState()
     val lists by repo.lists.collectAsState()
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("all") } // all, unread, groups, fav, or "list:<name>"
@@ -650,7 +651,7 @@ private fun ChatsScreen(
     val entries = (
         shownGroups.map { ChatEntry(it.chatId, messages[it.chatId]?.lastOrNull()?.ts ?: 0L, it, null) } +
             shownContacts.map { ChatEntry(it.idHex, messages[it.idHex]?.lastOrNull()?.ts ?: 0L, null, it) }
-        ).sortedWith(compareByDescending<ChatEntry> { it.ts }.thenBy { (it.group?.name ?: it.contact?.name ?: "").lowercase() })
+        ).sortedWith(compareBy<ChatEntry> { val i = pinned.indexOf(it.id); if (i < 0) Int.MAX_VALUE else i }.thenByDescending { it.ts }.thenBy { (it.group?.name ?: it.contact?.name ?: "").lowercase() })
 
     Column(Modifier.fillMaxSize()) {
         Header("Chats") {
@@ -766,6 +767,7 @@ private fun ChatsScreen(
                         unread = unreadCount(messages[group.chatId], readTimes[group.chatId] ?: 0L),
                         favorite = group.chatId in favorites,
                         muted = group.chatId in mutedChats,
+                        pinned = group.chatId in pinned,
                         onLongClick = { optionsFor = group.chatId to group.name },
                     ) { onOpenGroup(group.chatId) }
                 }
@@ -782,6 +784,7 @@ private fun ChatsScreen(
                         unread = unreadCount(messages[contact.idHex], readTimes[contact.idHex] ?: 0L),
                         favorite = contact.idHex in favorites,
                         muted = contact.idHex in mutedChats,
+                        pinned = contact.idHex in pinned,
                         onLongClick = { optionsFor = contact.idHex to contact.name },
                     ) { onOpen(contact.idHex) }
                 }
@@ -1084,6 +1087,7 @@ private fun ContactRow(
     unread: Int = 0,
     favorite: Boolean = false,
     muted: Boolean = false,
+    pinned: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -1115,9 +1119,25 @@ private fun ContactRow(
                 )
             }
             Row(Modifier.height(22.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (muted) MutedIcon(Modifier.padding(end = if (unread > 0) 6.dp else 0.dp))
+                if (muted) MutedIcon(Modifier.padding(end = if (unread > 0 || pinned) 6.dp else 0.dp))
+                if (pinned) PinIcon(Modifier.padding(end = if (unread > 0) 6.dp else 0.dp))
                 if (unread > 0) UnreadBadge(unread)
             }
+        }
+    }
+}
+
+/** A small grey pin, the mark on chats pinned to the top. */
+@Composable
+private fun PinIcon(modifier: Modifier = Modifier) {
+    val c = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier.size(15.dp)) {
+        scale(size.width / 24f, pivot = Offset.Zero) {
+            val st = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            drawPath(Path().apply {
+                moveTo(9f, 3f); lineTo(15f, 3f); lineTo(14f, 9f); lineTo(18f, 13f); lineTo(6f, 13f); lineTo(10f, 9f); close()
+            }, c, style = st)
+            drawLine(c, Offset(12f, 13f), Offset(12f, 21f), strokeWidth = 2.2f, cap = StrokeCap.Round)
         }
     }
 }
@@ -2150,6 +2170,8 @@ private fun ChatOptionsDialog(repo: Repository, chatId: String, title: String, o
     val favorites by repo.favorites.collectAsState()
     val lists by repo.lists.collectAsState()
     val muted by repo.muted.collectAsState()
+    val pinnedChats by repo.pinned.collectAsState()
+    val pinContext = LocalContext.current
     var newList by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2162,6 +2184,9 @@ private fun ChatOptionsDialog(repo: Repository, chatId: String, title: String, o
                         Checkbox(checked = on, onCheckedChange = { change() })
                         Text(label)
                     }
+                }
+                option("Pin to top", chatId in pinnedChats) {
+                    repo.togglePin(chatId)?.let { Toast.makeText(pinContext, it, Toast.LENGTH_SHORT).show() }
                 }
                 option("Favorite", chatId in favorites) { repo.toggleFavorite(chatId) }
                 option("Mute notifications", chatId in muted) { repo.toggleMute(chatId) }
@@ -2399,16 +2424,21 @@ private fun Bubble(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             )
         }
+        // a picture has no coloured bubble around it, like WhatsApp
+        val bare = !msg.deleted && msg.fid != null && thumbPath != null &&
+            remember(msg.fid, msg.fstate, thumbPath) { File(thumbPath).exists() }
+        var bigPreview by remember(msg.id) { mutableStateOf(false) }
         Box(
             Modifier
                 .widthIn(max = 280.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(
-                    if (msg.deleted) MaterialTheme.colorScheme.surfaceVariant
+                    if (bare) Color.Transparent
+                    else if (msg.deleted) MaterialTheme.colorScheme.surfaceVariant
                     else if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                 )
                 .pointerInput(msg.id) { detectTapGestures(onLongPress = { onLongPress?.invoke(msg) }) }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = if (bare) 0.dp else 12.dp, vertical = if (bare) 0.dp else 8.dp),
         ) {
             if (msg.deleted) {
                 Text(
@@ -2432,7 +2462,16 @@ private fun Bubble(
                                 .widthIn(max = 240.dp)
                                 .heightIn(max = 240.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !outgoing && msg.fstate == FileState.DONE && onFile != null) { onFile?.invoke(msg, "open") },
+                                .pointerInput(msg.id, msg.fstate) {
+                                    detectTapGestures(
+                                        onLongPress = { onLongPress?.invoke(msg) },
+                                        onTap = {
+                                            // a file that is here opens in a viewer app; otherwise show the preview bigger
+                                            if (!outgoing && msg.fstate == FileState.DONE && onFile != null) onFile.invoke(msg, "open")
+                                            else bigPreview = true
+                                        },
+                                    )
+                                },
                         )
                         Spacer(Modifier.height(6.dp))
                     }
@@ -2443,8 +2482,20 @@ private fun Bubble(
                             fontSize = if (preview != null) 12.sp else 16.sp,
                             maxLines = 2,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            color = if (outgoing && preview == null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                         )
+                    }
+                    if (bigPreview) {
+                        preview?.let { bmp ->
+                            androidx.compose.ui.window.Dialog(onDismissRequest = { bigPreview = false }) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = msg.fname,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { bigPreview = false },
+                                )
+                            }
+                        }
                     }
                 }
             } else {
@@ -2892,6 +2943,8 @@ private val guideTopics = listOf(
     GuideTopic(
         "Message actions",
         listOf(
+            "Chats list: press and hold a chat and tick Pin to top (up to 3). Pinned chats stay at the top with a small pin.",
+            "Photos: a picture shows without a coloured bubble. Tap a picture to see it bigger; on a photo you received and downloaded, tap opens it in a viewer. A photo you sent can be viewed here too, even before the others have received it.",
             "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X or press Back to close.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",
             "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",

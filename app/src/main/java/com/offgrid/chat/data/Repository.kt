@@ -134,7 +134,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     /** Lists the person made to sort their chats. */
     val lists: StateFlow<List<ChatList>> = _lists.asStateFlow()
 
-    private val saveLists = Runnable { storage.saveLists(_favorites.value, _lists.value) }
+    private val _pinned = MutableStateFlow(storage.loadPinned())
+    /** Chats pinned to the top of the list, in the order they were pinned (at most [MAX_PINNED]). */
+    val pinned: StateFlow<List<String>> = _pinned.asStateFlow()
+
+    private val saveLists = Runnable { storage.saveLists(_favorites.value, _lists.value, _pinned.value) }
+
+    /** Pins or unpins a chat. Returns an error text when 3 are already pinned, otherwise null. */
+    fun togglePin(chatId: String): String? {
+        if (chatId !in _pinned.value && _pinned.value.size >= MAX_PINNED) return "You can pin at most $MAX_PINNED chats."
+        _pinned.update { if (chatId in it) it - chatId else it + chatId }
+        scheduleSave(saveLists)
+        return null
+    }
 
     fun toggleFavorite(chatId: String) {
         _favorites.update { if (it.contains(chatId)) it - chatId else it + chatId }
@@ -1995,6 +2007,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val PUBLIC_KEY_SIZE = 65
         const val MAX_REQUESTS = 50
         const val MAX_REQUEST_MESSAGES = 20
+        const val MAX_PINNED = 3
         const val MAX_TEXT_BYTES = 160
         const val MAX_SOS_TEXT_BYTES = 120
         const val TTL_DM = 7
