@@ -114,7 +114,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import com.offgrid.chat.R
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -1096,8 +1098,12 @@ private fun ContactRow(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val rowHaptic = LocalHapticFeedback.current
     Row(
-        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 20.dp, vertical = 14.dp),
+        Modifier.fillMaxWidth().combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick?.let { lc -> { rowHaptic.performHapticFeedback(HapticFeedbackType.LongPress); lc() } },
+        ).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -2515,6 +2521,7 @@ private fun Bubble(
         return
     }
     val outgoing = msg.outgoing
+    val haptic = LocalHapticFeedback.current
     var dx by remember(msg.id) { mutableStateOf(0f) }
     val threshold = with(LocalDensity.current) { 56.dp.toPx() }
     Column(
@@ -2532,7 +2539,10 @@ private fun Bubble(
                     Modifier.pointerInput(msg.id) {
                         detectHorizontalDragGestures(
                             onDragEnd = {
-                                if (dx > threshold) onSwipeReply(msg)
+                                if (dx > threshold) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSwipeReply(msg)
+                                }
                                 dx = 0f
                             },
                             onDragCancel = { dx = 0f },
@@ -2590,7 +2600,10 @@ private fun Bubble(
                     else if (msg.deleted) MaterialTheme.colorScheme.surfaceVariant
                     else if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                 )
-                .pointerInput(msg.id, selecting) { detectTapGestures(onLongPress = { onLongPress?.invoke(msg) }, onTap = { if (selecting) onTap?.invoke() }) }
+                .pointerInput(msg.id, selecting) { detectTapGestures(onLongPress = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress?.invoke(msg)
+                }, onTap = { if (selecting) onTap?.invoke() }) }
                 .padding(horizontal = if (bare) 0.dp else 12.dp, vertical = if (bare) 0.dp else 8.dp),
         ) {
             if (msg.deleted) {
@@ -2616,7 +2629,10 @@ private fun Bubble(
                                     .clip(RoundedCornerShape(14.dp))
                                     .pointerInput(msg.id, msg.fstate, selecting) {
                                         detectTapGestures(
-                                            onLongPress = { onLongPress?.invoke(msg) },
+                                            onLongPress = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress?.invoke(msg)
+                },
                                             onTap = {
                                                 // a file that is here opens in a viewer app; otherwise show the preview bigger
                                                 if (selecting) onTap?.invoke()
@@ -2887,6 +2903,7 @@ private fun MessageActionBar(
     val mine = msg.outgoing
     val changeable = repo.canChange(msg)
     var confirmDelete by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val tint = MaterialTheme.colorScheme.onSurface
     val canForward = msg.fid == null || (msg.fpath != null && (mine || msg.fstate == FileState.DONE))
 
@@ -2927,6 +2944,7 @@ private fun MessageActionBar(
                 }
                 if (canForward) {
                     Action(Glyph.FORWARD, "Forward") {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onForward(msg)
                         onClose()
                     }
@@ -3135,7 +3153,7 @@ private val guideTopics = listOf(
         "Message actions",
         listOf(
             "Photos: a picture shows without a coloured bubble, with the time in a small tag on it. Tap it to see it full screen in its real shape, never stretched. At the bottom there is a download icon: on a photo that is on your phone it saves the file to Downloads/OFFGRID; on a photo you have not received yet it starts the download. Open sends it to another app. A photo you sent can be viewed too, even before the others have it. Until a photo is downloaded you see its small preview.",
-            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close.",
+            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close. The phone gives a short vibration when you press and hold, swipe to reply, or tap Forward.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes. The time and ticks sit at the bottom right inside each message, time first and then the ticks; two ticks mean delivered and light blue means seen.",
             "React: pick one of the six emojis above the selected message, or tap + for 48 more. Tap the same one again to remove it. Everyone in the chat sees reactions.",
             "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself can be forwarded too, as long as you have not deleted that message.",
