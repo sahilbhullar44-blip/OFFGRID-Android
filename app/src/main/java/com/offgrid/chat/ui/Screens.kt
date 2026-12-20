@@ -2615,7 +2615,6 @@ private fun Bubble(
                                             onTap = {
                                                 // a file that is here opens in a viewer app; otherwise show the preview bigger
                                                 if (selecting) onTap?.invoke()
-                                                else if (msg.fpath != null && (outgoing || msg.fstate == FileState.DONE) && onFile != null) onFile.invoke(msg, "open")
                                                 else bigPreview = true
                                             },
                                         )
@@ -3124,7 +3123,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "Message actions",
         listOf(
-            "Photos: a picture shows without a coloured bubble. Tap a picture to see it full screen at its real shape (never stretched), with Download or Save to put it in your phone Downloads folder, and Open; on a photo you received and downloaded, tap opens it in a viewer. A photo you sent can be viewed here too, even before the others have received it.",
+            "Photos: a picture shows without a coloured bubble. Tap a picture to see it full screen at its real shape (never stretched), with Download or Save to put it in your phone Downloads folder, and Open (to use another app). A photo you sent can be viewed here too, even before the others have received it. A photo you have not downloaded yet shows the small preview with a Download button.",
             "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X, press Back or tap anywhere else to close.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",
             "React: the six emojis appear right above the message you selected; tap + for more. Tap the same one again to remove it. Everyone in the chat sees reactions.",
