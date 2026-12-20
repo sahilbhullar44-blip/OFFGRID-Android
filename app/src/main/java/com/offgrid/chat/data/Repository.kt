@@ -819,6 +819,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             outFile(fidHex).delete()
             return "That file is empty."
         }
+        if (outFile(fidHex).length() != encryptedSize(total)) {
+            outFile(fidHex).delete()
+            return "Could not read that file completely. Try again."
+        }
         val plainSize = total
         makeThumb(fidHex, shownName, uri, null)
         // keep a plain copy of what we sent, so it can be opened, copied and forwarded later
@@ -874,7 +878,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             val left = FILE_KEEP_MS - (now - m.ts)
             val group = _groups.value.firstOrNull { it.chatId == m.contactId }
             val contact = _contacts.value.firstOrNull { it.idHex == m.contactId }
-            if (left <= 0 || !outFile(fid).exists() || (group == null && contact == null)) {
+            if (left <= 0 || !outFile(fid).exists() || outFile(fid).length() != encryptedSize(m.fsize) || (group == null && contact == null)) {
                 setFileState(fid, FileState.FAILED)
                 outFile(fid).delete()
             } else if (group != null && m.fkey != null) {
@@ -1091,7 +1095,11 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Decrypts the received file into its final place. Runs on its own thread: big files take a while. */
+    private val decrypting = java.util.Collections.synchronizedSet(HashSet<String>())
+
     private fun finishReceive(fid: String, encrypted: File) {
+        // one decrypt per file: a second one would overwrite the same output and could mix the two
+        if (findFile(fid)?.fstate == FileState.DONE || !decrypting.add(fid)) return
         Thread {
             val ok = try {
                 decryptReceived(fid, encrypted)
@@ -1099,6 +1107,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 false
             } finally {
                 encrypted.delete()
+                decrypting.remove(fid)
             }
             handler.post { if (!ok) setFileState(fid, FileState.FAILED) }
         }.start()
@@ -1119,11 +1128,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
         val dir = File(app.filesDir, "received").apply { mkdirs() }
         val target = File(dir, fid + "_" + (m.fname ?: "file"))
+        val work = File(dir, fid + ".tmp")
         var total = 0L
         var good = false
         try {
             encrypted.inputStream().buffered().use { src ->
-                java.io.BufferedOutputStream(java.io.FileOutputStream(target)).use { out ->
+                java.io.BufferedOutputStream(java.io.FileOutputStream(work)).use { out ->
                     var current = readChunk(src, FILE_CHUNK + Crypto.SEAL_OVERHEAD)
                     var index = 0L
                     good = current != null
@@ -1144,8 +1154,13 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         } catch (_: Exception) {
             good = false
         }
-        if (!good || total != m.fsize) {
-            target.delete()
+        if (!good || total != m.fsize || work.length() != m.fsize) {
+            work.delete()
+            return false
+        }
+        target.delete()
+        if (!work.renameTo(target)) {
+            work.delete()
             return false
         }
         makeThumb(fid, m.fname ?: "file", null, target)
