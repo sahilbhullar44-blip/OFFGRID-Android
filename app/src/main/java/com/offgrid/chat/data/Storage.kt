@@ -136,6 +136,15 @@ class Storage(private val dir: File) {
         JSONObject().also { o -> map.forEach { (fid, st) -> o.put(fid, JSONObject(st)) } }.toString(),
     )
 
+    /** Small app settings (currently only the vibration switch). */
+    fun loadHaptics(): Boolean = try {
+        JSONObject(read("settings.json").ifBlank { "{}" }).optBoolean("haptics", true)
+    } catch (_: Exception) {
+        true
+    }
+
+    fun saveHaptics(on: Boolean) = write("settings.json", JSONObject().put("haptics", on).toString())
+
     private fun listsJson(): JSONObject = try {
         JSONObject(read("lists.json").ifBlank { "{}" })
     } catch (_: Exception) {

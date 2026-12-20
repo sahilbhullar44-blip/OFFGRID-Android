@@ -126,6 +126,15 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (_muted.value.contains(chatId)) cancelNotification(chatId)
     }
 
+    private val _haptics = MutableStateFlow(storage.loadHaptics())
+    /** Whether the app gives short vibrations on press and hold, swipe and similar. */
+    val haptics: StateFlow<Boolean> = _haptics.asStateFlow()
+
+    fun setHaptics(on: Boolean) {
+        _haptics.value = on
+        storage.saveHaptics(on)
+    }
+
     private val _favorites = MutableStateFlow(storage.loadFavorites())
     /** Chats marked as favourite (contact id or group chat id). */
     val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
