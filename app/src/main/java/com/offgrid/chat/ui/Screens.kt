@@ -2553,18 +2553,22 @@ private fun Bubble(
             )
         }
         if (selected && onReact != null && !msg.deleted) {
-            ReactionStrip(myReaction, onReact)
-            Spacer(Modifier.height(4.dp))
+            // floats above the message instead of pushing the chat around, and stays out of the highlighted band
+            val lift = with(LocalDensity.current) { 56.dp.roundToPx() }
+            androidx.compose.ui.window.Popup(
+                alignment = if (outgoing) Alignment.TopEnd else Alignment.TopStart,
+                offset = IntOffset(0, -lift),
+            ) { ReactionStrip(myReaction, onReact) }
         }
         // time and ticks sit inside the bubble, bottom right
         @Composable
         fun MetaRow(color: Color, seenColor: Color) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // like WhatsApp: time first, then the ticks, both small and at the bottom
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text((if (msg.edited && !msg.deleted) "edited " else "") + formatTime(msg.ts), fontSize = 11.sp, color = color)
                 if (outgoing && !msg.deleted && msg.fid == null) {
-                    Text(if (msg.delivered || msg.seen) "✓✓" else "✓", fontSize = 11.sp, color = if (msg.seen) seenColor else color)
-                    Text(" · ", fontSize = 11.sp, color = color)
+                    Text(" " + (if (msg.delivered || msg.seen) "✓✓" else "✓"), fontSize = 11.sp, color = if (msg.seen) seenColor else color)
                 }
-                Text((if (msg.edited && !msg.deleted) "edited · " else "") + formatTime(msg.ts), fontSize = 11.sp, color = color)
             }
         }
         val onBubble = (if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.75f)
@@ -2690,7 +2694,7 @@ private fun Bubble(
                             color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                         )
                         Spacer(Modifier.width(10.dp))
-                        Box(Modifier.padding(bottom = 2.dp)) { MetaRow(onBubble, seenOnBubble) }
+                        Box(Modifier.offset(y = 2.dp)) { MetaRow(onBubble, seenOnBubble) }
                     }
                 }
             }
@@ -3130,8 +3134,8 @@ private val guideTopics = listOf(
         "Message actions",
         listOf(
             "Photos: a picture shows without a coloured bubble, with the time in a small tag on it. Tap it to see it full screen in its real shape, never stretched. At the bottom there is a download icon: on a photo that is on your phone it saves the file to Downloads/OFFGRID; on a photo you have not received yet it starts the download. Open sends it to another app. A photo you sent can be viewed too, even before the others have it. Until a photo is downloaded you see its small preview.",
-            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) appear right above the message. Tap the X, press Back or tap anywhere else to close.",
-            "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes. The time and ticks sit at the bottom right inside each message; two ticks mean delivered and light blue means seen.",
+            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close.",
+            "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes. The time and ticks sit at the bottom right inside each message, time first and then the ticks; two ticks mean delivered and light blue means seen.",
             "React: pick one of the six emojis above the selected message, or tap + for 48 more. Tap the same one again to remove it. Everyone in the chat sees reactions.",
             "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself can be forwarded too, as long as you have not deleted that message.",
             "Edit: change your own text message within 15 minutes of sending. The old message shows in the Edit message bar above the box and the cursor is at the end of the text. Change it and tap Save (X cancels). Shows an edited tag. It never shows on a file, or on a message someone else sent.",
