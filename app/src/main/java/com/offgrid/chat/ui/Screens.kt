@@ -2591,11 +2591,16 @@ private fun Bubble(
                             )
                         }
                     }
-                    Text(
-                        msg.text,
-                        color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    )
-                    Box(Modifier.align(Alignment.End)) { MetaRow(onBubble, seenOnBubble) }
+                    // like WhatsApp: the time sits on the same line as the text, at the bottom right
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            msg.text,
+                            modifier = Modifier.weight(1f, fill = false),
+                            color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.padding(bottom = 2.dp)) { MetaRow(onBubble, seenOnBubble) }
+                    }
                 }
             }
         }
