@@ -72,6 +72,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SwipeToDismissBox
@@ -2299,13 +2300,13 @@ private fun FullPreview(
             TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) { Text("✕", fontSize = 22.sp) }
             Row(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
                 if (here) {
-                    TextButton(onClick = { onFile?.invoke(msg, "save") }) { Text("Download") }
+                    IconButton(onClick = { onFile?.invoke(msg, "save") }) { GlyphIcon(Glyph.DOWNLOAD, MaterialTheme.colorScheme.onSurface) }
                     TextButton(onClick = { onFile?.invoke(msg, "open") }) { Text("Open") }
                 } else if (!outgoing && onFile != null) {
-                    TextButton(onClick = {
+                    IconButton(onClick = {
                         onFile(msg, "accept")
                         onDismiss()
-                    }) { Text("Download") }
+                    }) { GlyphIcon(Glyph.DOWNLOAD, MaterialTheme.colorScheme.onSurface) }
                 }
             }
         }
@@ -2818,7 +2819,7 @@ private fun PasteFileBar(onPaste: (Msg) -> Unit) {
     }
 }
 
-private enum class Glyph { CLOSE, REPLY, COPY, FORWARD, EDIT, DELETE }
+private enum class Glyph { CLOSE, REPLY, COPY, FORWARD, EDIT, DELETE, DOWNLOAD }
 
 /** Small line icons for the message action bar. */
 @Composable
@@ -2847,6 +2848,11 @@ private fun GlyphIcon(glyph: Glyph, tint: Color) {
                 Glyph.EDIT -> {
                     path { moveTo(4f, 20f); lineTo(5f, 15f); lineTo(16f, 4f); lineTo(20f, 8f); lineTo(9f, 19f); close() }
                     drawLine(tint, Offset(13f, 7f), Offset(17f, 11f), strokeWidth = 2f, cap = StrokeCap.Round)
+                }
+                Glyph.DOWNLOAD -> {
+                    drawLine(tint, Offset(12f, 3f), Offset(12f, 15f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    path { moveTo(6f, 10f); lineTo(12f, 16f); lineTo(18f, 10f) }
+                    path { moveTo(4f, 20f); lineTo(20f, 20f) }
                 }
                 Glyph.DELETE -> {
                     drawLine(tint, Offset(4f, 7f), Offset(20f, 7f), strokeWidth = 2f, cap = StrokeCap.Round)
