@@ -2287,7 +2287,7 @@ private fun FullPreview(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onDismiss)) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clickable(onClick = onDismiss)) {
             full?.let { bmp ->
                 Image(
                     bitmap = bmp,
@@ -2296,16 +2296,16 @@ private fun FullPreview(
                     modifier = Modifier.fillMaxSize().padding(vertical = 72.dp),
                 )
             }
-            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) { Text("✕", fontSize = 22.sp, color = Color.White) }
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) { Text("✕", fontSize = 22.sp) }
             Row(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
                 if (here) {
-                    TextButton(onClick = { onFile?.invoke(msg, "save") }) { Text("Download", color = Color.White) }
-                    TextButton(onClick = { onFile?.invoke(msg, "open") }) { Text("Open", color = Color.White) }
+                    TextButton(onClick = { onFile?.invoke(msg, "save") }) { Text("Download") }
+                    TextButton(onClick = { onFile?.invoke(msg, "open") }) { Text("Open") }
                 } else if (!outgoing && onFile != null) {
                     TextButton(onClick = {
                         onFile(msg, "accept")
                         onDismiss()
-                    }) { Text("Download", color = Color.White) }
+                    }) { Text("Download") }
                 }
             }
         }
