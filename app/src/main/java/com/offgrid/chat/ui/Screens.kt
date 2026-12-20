@@ -469,8 +469,8 @@ private fun Shell(repo: Repository) {
                     onOpenGroup = { screen = Screen.GroupChat(it) },
                     onBell = { screen = Screen.Notifications },
                 )
-                is Screen.Me -> MeScreen(repo, onScan = scan, onGuide = { screen = Screen.Guide })
-                is Screen.Settings -> SettingsScreen(repo)
+                is Screen.Me -> MeScreen(repo, onScan = scan)
+                is Screen.Settings -> SettingsScreen(repo, onGuide = { screen = Screen.Guide })
                 is Screen.Notifications -> NotificationsScreen(
                     repo,
                     onBack = { screen = Screen.Chats },
@@ -478,7 +478,7 @@ private fun Shell(repo: Repository) {
                     onOpenGroup = { screen = Screen.GroupChat(it) },
                     onOpenRequest = { screen = Screen.Request(it) },
                 )
-                is Screen.Guide -> GuideScreen(onBack = { screen = Screen.Me })
+                is Screen.Guide -> GuideScreen(onBack = { screen = Screen.Settings })
                 is Screen.Nearby -> NearbyScreen(
                     repo,
                     onBack = { screen = Screen.Chats },
@@ -544,14 +544,10 @@ private fun TabButton(label: String, active: Boolean, modifier: Modifier, badge:
                             tint, style = line,
                         )
                     } else if (label == "Settings") {
-                        // a gear
-                        drawCircle(tint, radius = 6.5f, center = Offset(12f, 12f), style = line)
-                        drawCircle(tint, radius = 2.5f, center = Offset(12f, 12f), style = line)
-                        for (k in 0 until 8) {
-                            val a = Math.toRadians(k * 45.0)
-                            val c = Math.cos(a).toFloat()
-                            val sn = Math.sin(a).toFloat()
-                            drawLine(tint, Offset(12f + 8f * c, 12f + 8f * sn), Offset(12f + 10.5f * c, 12f + 10.5f * sn), strokeWidth = 2.6f, cap = StrokeCap.Round)
+                        // three sliders
+                        for ((y, x) in listOf(6f to 15f, 12f to 8f, 18f to 16f)) {
+                            drawLine(tint, Offset(3f, y), Offset(21f, y), strokeWidth = 2f, cap = StrokeCap.Round)
+                            drawCircle(tint, radius = 3.2f, center = Offset(x, y), style = line)
                         }
                     } else {
                         // a person
@@ -3193,7 +3189,7 @@ private val guideTopics = listOf(
             "Press and hold a message to reply, copy, forward, edit, delete or react. See Message actions. Swipe a message to the right to reply quickly.",
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "While someone is typing you see typing… under their name. In a group it shows who is typing, such as Amit and Riya are typing…. It only shows for people in range.",
-            "A number on a chat shows unread messages. At the bottom there are three icons: Chats (a speech bubble, with the total unread as a small badge), Me (your profile, QR code and SOS) and Settings (a gear). Notifications list the latest unread messages.",
+            "A number on a chat shows unread messages. At the bottom there are three icons: Chats (a speech bubble, with the total unread as a small badge), Me (your profile, QR code and SOS) and Settings (sliders: vibration, How to use, blocked people, backup and restore, support). Notifications list the latest unread messages.",
             "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. A short message tells you which one happened, and a muted chat shows a small grey crossed bell under its time. Works for contacts and groups.",
         ),
     ),
@@ -3215,7 +3211,7 @@ private val guideTopics = listOf(
         "Message actions",
         listOf(
             "Photos: a picture shows without a coloured bubble, with the time in a small tag on it. Tap it to see it full screen in its real shape, never stretched. At the bottom there is a download icon: on a photo that is on your phone it saves the file to Downloads/OFFGRID; on a photo you have not received yet it starts the download. Open sends it to another app. A photo you sent can be viewed too, even before the others have it. Until a photo is downloaded you see its small preview.",
-            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close. The phone gives a short vibration when you press and hold, swipe to reply, tap Forward or pick a reaction. Settings (the gear at the bottom), then Vibration feedback switches it off.",
+            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close. The phone gives a short vibration when you press and hold, swipe to reply, tap Forward or pick a reaction. Settings (the sliders icon at the bottom), then Vibration feedback switches it off.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes. The time and ticks sit at the bottom right inside each message, time first and then the ticks; two ticks mean delivered and light blue means seen.",
             "React: pick one of the six emojis above the selected message, or tap + for 48 more. Tap the same one again to remove it. Everyone in the chat sees reactions.",
             "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself can be forwarded too, as long as you have not deleted that message.",
@@ -3246,7 +3242,7 @@ private val guideTopics = listOf(
         "Mute and Block",
         listOf(
             "In any chat, tap the ⋮ at the top. Mute notifications keeps messages coming but stops the pop-ups. Unmute from the same menu. Works for contacts and groups.",
-            "Block (contacts): their messages are ignored and not saved, and you cannot message them. The chat stays, and Unblock (in the chat, or Me, menu, Blocked people) continues from where you left off.",
+            "Block (contacts): their messages are ignored and not saved, and you cannot message them. The chat stays, and Unblock (in the chat, or Settings, Blocked people) continues from where you left off.",
             "Remove contact: deletes the contact and the chat from your phone.",
             "If someone blocked you, your messages to them show as sent but never arrive, and you cannot add them to a group.",
         ),
@@ -3278,7 +3274,7 @@ private val guideTopics = listOf(
         "Reinstalling or changing phone",
         listOf(
             "Reinstalling creates a new identity, so your contacts see a new code.",
-            "Before you reinstall: Me, the three dots, Back up identity. Choose a passphrase and save the code somewhere safe (a note or a message to yourself).",
+            "Before you reinstall: Settings, then Back up identity. Choose a passphrase and save the code somewhere safe (a note or a message to yourself).",
             "After you reinstall: on the first screen tap Restore from backup, paste the code and enter the passphrase. Open the app again.",
             "A backup holds your key, name, contacts and groups, not your chats, files, favorites, lists or pins. Anyone with the code and passphrase can pretend to be you.",
             "If a contact reinstalled without a backup, tap Same person when OFFGRID offers it to move the old chat to the new code.",
@@ -3331,13 +3327,28 @@ private fun GuideScreen(onBack: () -> Unit) {
 // ------------------------------------------------------------------ me
 
 @Composable
-private fun SettingsScreen(repo: Repository) {
+private fun SettingsScreen(repo: Repository, onGuide: () -> Unit) {
     val vibrationOn by repo.haptics.collectAsState()
     val settingHaptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    var showBackup by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf(false) }
+    var showRestore by remember { mutableStateOf(false) }
+    var showBlocked by remember { mutableStateOf(false) }
+
+    @Composable
+    fun SettingRow(title: String, subtitle: String, onClick: () -> Unit) {
+        Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp)) {
+            Text(title, fontSize = 16.sp)
+            Text(subtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Settings") {}
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Vibration feedback", fontSize = 16.sp)
                 Text(
@@ -3352,26 +3363,60 @@ private fun SettingsScreen(repo: Repository) {
             })
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+        SettingRow("How to use", "Step by step help for every feature.", onGuide)
+        SettingRow("Blocked people", "See who you blocked, and unblock them.") { showBlocked = true }
+        SettingRow("Back up identity", "Save your key, name, contacts and groups behind a passphrase.") { showBackup = true }
+        SettingRow("Restore backup", "Bring your identity back after a reinstall or on a new phone.") { confirmRestore = true }
+        SettingRow("Support (Instagram)", "Opens the support page. Needs internet.") {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
+            } catch (e: Exception) {
+                Toast.makeText(context, "Could not open the link. It needs internet.", Toast.LENGTH_LONG).show()
+            }
+        }
+        val version = remember {
+            try {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+            } catch (e: Exception) {
+                ""
+            }
+        }
+        if (version.isNotEmpty()) {
+            Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp))
+        }
+    }
+
+    if (showBackup) BackupDialog(repo, onDismiss = { showBackup = false })
+    if (showBlocked) BlockedDialog(repo, onDismiss = { showBlocked = false })
+    if (showRestore) RestoreDialog(repo, onDismiss = { showRestore = false })
+    if (confirmRestore) {
+        AlertDialog(
+            onDismissRequest = { confirmRestore = false },
+            title = { Text("Restore a backup?") },
+            text = { Text("This replaces this phone's identity, contacts and groups. Current chats are deleted.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRestore = false
+                    showRestore = true
+                }) { Text("Continue", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel") } },
+        )
     }
 }
 
 @Composable
-private fun MeScreen(repo: Repository, onScan: () -> Unit, onGuide: () -> Unit) {
+private fun MeScreen(repo: Repository, onScan: () -> Unit) {
     val name by repo.name.collectAsState()
     val sosAt by repo.sosSentAt.collectAsState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val card = remember(name) { repo.myCard() }
     var confirmSos by remember { mutableStateOf(false) }
-    var showBackup by remember { mutableStateOf(false) }
-    var confirmRestore by remember { mutableStateOf(false) }
-    var showRestore by remember { mutableStateOf(false) }
-    var showBlocked by remember { mutableStateOf(false) }
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         repo.sendSos()
     }
 
-    var menuOpen by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -3414,66 +3459,8 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit, onGuide: () -> Unit) 
             )
         }
 
-        Spacer(Modifier.height(32.dp))
-        val version = remember {
-            try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-            } catch (e: Exception) {
-                ""
-            }
-        }
-        if (version.isNotEmpty()) {
-            Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
     }
 
-    Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp)) {
-        TextButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 26.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text("How to use") }, onClick = {
-                menuOpen = false
-                onGuide()
-            })
-            DropdownMenuItem(text = { Text("Blocked people") }, onClick = {
-                menuOpen = false
-                showBlocked = true
-            })
-            DropdownMenuItem(text = { Text("Back up identity") }, onClick = {
-                menuOpen = false
-                showBackup = true
-            })
-            DropdownMenuItem(text = { Text("Restore backup") }, onClick = {
-                menuOpen = false
-                confirmRestore = true
-            })
-            DropdownMenuItem(text = { Text("Support (Instagram)") }, onClick = {
-                menuOpen = false
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Could not open the link. It needs internet.", Toast.LENGTH_LONG).show()
-                }
-            })
-        }
-    }
-    }
-
-    if (showBackup) BackupDialog(repo, onDismiss = { showBackup = false })
-    if (showBlocked) BlockedDialog(repo, onDismiss = { showBlocked = false })
-    if (showRestore) RestoreDialog(repo, onDismiss = { showRestore = false })
-    if (confirmRestore) {
-        AlertDialog(
-            onDismissRequest = { confirmRestore = false },
-            title = { Text("Restore a backup?") },
-            text = { Text("This replaces this phone's identity, contacts and groups. Current chats are deleted.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRestore = false
-                    showRestore = true
-                }) { Text("Continue", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel") } },
-        )
     }
 
     if (confirmSos) {
