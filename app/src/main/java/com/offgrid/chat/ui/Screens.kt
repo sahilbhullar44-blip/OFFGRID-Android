@@ -1317,6 +1317,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 onClose = { selected = null },
                 onReply = {
                     replyTo = it
+                    if (editing != null) text = "" // leaving edit mode: do not keep the old text in the box
                     editing = null
                 },
                 onForward = { forwarding = it },
@@ -1385,6 +1386,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 quoteName = it.qa?.let { a -> if (a == repo.myId) "You" else repo.nameOf(a) },
                 onSwipeReply = { m ->
                     replyTo = m
+                    if (editing != null) text = ""
                     editing = null
                 },
                 progress = it.fid?.let { fileProgress[it] },
@@ -1565,6 +1567,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 onClose = { selected = null },
                 onReply = {
                     replyTo = it
+                    if (editing != null) text = "" // leaving edit mode: do not keep the old text in the box
                     editing = null
                 },
                 onForward = { forwarding = it },
@@ -1636,6 +1639,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                     quoteName = it.qa?.let { a -> if (a == repo.myId) "You" else repo.nameOf(a) },
                     onSwipeReply = { m ->
                         replyTo = m
+                        if (editing != null) text = ""
                         editing = null
                     },
                     progress = it.fid?.let { f -> fileProgress[f] },
@@ -2425,8 +2429,12 @@ private fun Bubble(
             )
         }
         // a picture has no coloured bubble around it, like WhatsApp
-        val bare = !msg.deleted && msg.fid != null && thumbPath != null &&
-            remember(msg.fid, msg.fstate, thumbPath) { File(thumbPath).exists() }
+        val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, msg.fid, thumbPath, msg.fstate) {
+            value = withContext(Dispatchers.IO) {
+                thumbPath?.let { p -> File(p).takeIf { it.exists() }?.let { f -> BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() } }
+            }
+        }
+        val bare = !msg.deleted && msg.fid != null && preview != null
         var bigPreview by remember(msg.id) { mutableStateOf(false) }
         Box(
             Modifier
@@ -2447,11 +2455,6 @@ private fun Bubble(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else if (msg.fid != null) {
-                val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, msg.fid, thumbPath, msg.fstate) {
-                    value = withContext(Dispatchers.IO) {
-                        thumbPath?.let { p -> File(p).takeIf { it.exists() }?.let { f -> BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() } }
-                    }
-                }
                 Column {
                     preview?.let { bmp ->
                         Image(
@@ -2938,12 +2941,12 @@ private val guideTopics = listOf(
             "The list is sorted by the latest message, so the chat that moved last is on top, whether it is a person or a group. It stays quick with hundreds of contacts, and search or a filter finds anyone fast.",
             "To delete a list, press and hold its filter. Only the list goes, the chats stay.",
             "The press and hold menu also has Mute notifications.",
+            "Pin: press and hold a chat and tick Pin to top. Up to 3 chats stay at the top with a small pin. Tick it again to unpin.",
         ),
     ),
     GuideTopic(
         "Message actions",
         listOf(
-            "Chats list: press and hold a chat and tick Pin to top (up to 3). Pinned chats stay at the top with a small pin.",
             "Photos: a picture shows without a coloured bubble. Tap a picture to see it bigger; on a photo you received and downloaded, tap opens it in a viewer. A photo you sent can be viewed here too, even before the others have received it.",
             "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X or press Back to close.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",

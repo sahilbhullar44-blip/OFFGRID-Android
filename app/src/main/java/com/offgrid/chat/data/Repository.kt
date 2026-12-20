@@ -142,6 +142,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     /** Pins or unpins a chat. Returns an error text when 3 are already pinned, otherwise null. */
     fun togglePin(chatId: String): String? {
+        // forget pins of chats that no longer exist, so they do not use up the limit
+        val alive = _contacts.value.map { it.idHex }.toSet() + _groups.value.map { it.chatId }
+        _pinned.update { list -> list.filter { it in alive } }
         if (chatId !in _pinned.value && _pinned.value.size >= MAX_PINNED) return "You can pin at most $MAX_PINNED chats."
         _pinned.update { if (chatId in it) it - chatId else it + chatId }
         scheduleSave(saveLists)
@@ -243,8 +246,17 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         return null
     }
 
+    /** Deletes the files and pictures that belong to messages about to be removed from this phone. */
+    private fun dropFilesOf(chatId: String) {
+        _messages.value[chatId]?.forEach { m ->
+            m.fpath?.let { File(it).delete() }
+            m.fid?.let { thumbFile(it).delete() }
+        }
+    }
+
     fun removeContact(idHex: String) {
         _contacts.update { list -> list.filter { it.idHex != idHex } }
+        dropFilesOf(idHex)
         _messages.update { it - idHex }
         scheduleSave(saveContacts)
         scheduleSave(saveMessages)
@@ -368,7 +380,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     fun deleteForEveryone(chatId: String, msgId: String): String? {
         val msg = findMessage(chatId, msgId) ?: return "Message not found."
         if (!canChange(msg)) return "Only your own messages from the last 24 hours can be deleted for everyone."
-        updateMessage(chatId, msg.ref) { it.copy(deleted = true, text = "", reactions = emptyMap()) }
+        // the kept copy of a file you sent goes too, so nothing of it is left on this phone
+        msg.fpath?.let { File(it).delete() }
+        msg.fid?.let { thumbFile(it).delete() }
+        updateMessage(chatId, msg.ref) { it.copy(deleted = true, text = "", reactions = emptyMap(), fpath = null) }
         sendControl(chatId) { gid -> Envelope.encodeDelete(gid, Hex.decode(msg.ref)) }
         return null
     }
@@ -526,6 +541,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     fun removeGroup(chatId: String) {
         _groups.update { list -> list.filter { it.chatId != chatId } }
+        dropFilesOf(chatId)
         _messages.update { it - chatId }
         scheduleSave(saveGroups)
         scheduleSave(saveMessages)
