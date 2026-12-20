@@ -13,6 +13,7 @@ class OffgridApp : Application() {
     override fun onCreate() {
         super.onCreate()
         createChannels()
+        com.offgrid.chat.data.FileLog.init(this, try { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() } catch (_: Exception) { "?" })
         repo = Repository(this)
     }
 

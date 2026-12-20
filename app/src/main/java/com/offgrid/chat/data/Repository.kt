@@ -635,6 +635,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             handler.post {
                 clearProgress(fileId)
                 val m = findFile(fileId)
+                FileLog.add("state", fileId, "transfer failed (outgoing=${m?.outgoing}, state=${m?.fstate})")
                 val contact = if (m != null && m.outgoing) _contacts.value.firstOrNull { it.idHex == m.contactId } else null
                 if (m != null && contact != null && outFile(fileId).exists() && m.fstate == FileState.SENDING) {
                     // the other phone went away: keep the file on offer, it goes through when they are near again
@@ -668,6 +669,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private fun findFile(fid: String): Msg? = _messages.value.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.fid == fid } }
 
     private fun setFileState(fid: String, state: String, path: String? = null) {
+        FileLog.add("state", fid, "-> $state")
         _messages.update { map ->
             map.mapValues { (_, list) ->
                 list.map { if (it.fid == fid && it.fstate != state) it.copy(fstate = state, fpath = path ?: it.fpath) else it }
@@ -769,6 +771,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     /** Offers a file to a contact in a one-to-one chat. Returns an error message, or null when the offer went out. */
     fun sendFile(chatId: String, uri: Uri, nameOverride: String? = null): String? {
         val group = _groups.value.firstOrNull { it.chatId == chatId }
+        FileLog.add("send", null, "user picked a file for ${if (group != null) "a group" else "a contact"}")
         val contactId = chatId
         val contact = if (group != null) null else _contacts.value.firstOrNull { it.idHex == chatId } ?: return "Contact not found."
         if (contact != null && _blocked.value.containsKey(contactId)) return "You blocked this person."
@@ -819,11 +822,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             outFile(fidHex).delete()
             return "That file is empty."
         }
-        if (outFile(fidHex).length() != encryptedSize(total)) {
+        val outLen = outFile(fidHex).length()
+        if (outLen != encryptedSize(total)) {
+            FileLog.add("send", fidHex, "encrypted size $outLen does not match expected ${encryptedSize(total)}, cancelled")
             outFile(fidHex).delete()
             return "Could not read that file completely. Try again."
         }
         val plainSize = total
+        FileLog.add("send", fidHex, "prepared: ${if (group != null) "group" else "1:1"}, $plainSize bytes, encrypted $outLen")
         makeThumb(fidHex, shownName, uri, null)
         // keep a plain copy of what we sent, so it can be opened, copied and forwarded later
         val keptCopy = try {
@@ -856,6 +862,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private fun keepOffering(m: Msg, contact: Contact, keepMs: Long = FILE_KEEP_MS) {
         val fidHex = m.fid ?: return
         val offer = Envelope.encodeFileOffer(Hex.decode(fidHex), m.fsize, m.fname ?: "file")
+        FileLog.add("offer", fidHex, "offering to ${m.contactId.take(6)} for ${keepMs / 60000} min, re-sent every few seconds while they are near")
         handler.post { sendEphemeralTo(contact, offer) }
         repeatWhile(RESEND_MS, keepMs, { findFile(fidHex)?.fstate == FileState.WAITING }) { sendEphemeralTo(contact, offer) }
         handler.postDelayed({
@@ -878,6 +885,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             val left = FILE_KEEP_MS - (now - m.ts)
             val group = _groups.value.firstOrNull { it.chatId == m.contactId }
             val contact = _contacts.value.firstOrNull { it.idHex == m.contactId }
+            FileLog.add("resume", fid, "after restart: ${((left) / 60000)} min left, encrypted file ${if (outFile(fid).exists()) outFile(fid).length() else -1} of ${encryptedSize(m.fsize)} bytes")
             if (left <= 0 || !outFile(fid).exists() || outFile(fid).length() != encryptedSize(m.fsize) || (group == null && contact == null)) {
                 setFileState(fid, FileState.FAILED)
                 outFile(fid).delete()
@@ -912,8 +920,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         scheduleSave(saveGroupFiles)
     }
 
-    /** True when the permissions and the Wi-Fi/Bluetooth/Location switches file transfer needs are all in place. */
-    private fun canReceiveFilesNow(): Boolean {
+    /** What is missing for file transfer (permission or switch), or null when everything is in place. */
+    private fun missingForFiles(): String? {
         val needed = ArrayList<String>()
         needed += Manifest.permission.ACCESS_FINE_LOCATION
         if (Build.VERSION.SDK_INT >= 31) {
@@ -922,17 +930,20 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             needed += Manifest.permission.BLUETOOTH_CONNECT
         }
         if (Build.VERSION.SDK_INT >= 33) needed += Manifest.permission.NEARBY_WIFI_DEVICES
-        if (needed.any { ContextCompat.checkSelfPermission(app, it) != PackageManager.PERMISSION_GRANTED }) return false
+        val denied = needed.filter { ContextCompat.checkSelfPermission(app, it) != PackageManager.PERMISSION_GRANTED }
+        if (denied.isNotEmpty()) return "permission missing: " + denied.joinToString { it.substringAfterLast('.') }
         val wifi = app.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-        if (wifi != null && !wifi.isWifiEnabled) return false
+        if (wifi != null && !wifi.isWifiEnabled) return "Wi-Fi is off"
         val bt = (app.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
-        if (bt != null && !bt.isEnabled) return false
+        if (bt != null && !bt.isEnabled) return "Bluetooth is off"
         if (Build.VERSION.SDK_INT < 33) {
             val loc = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-            if (loc != null && !androidx.core.location.LocationManagerCompat.isLocationEnabled(loc)) return false
+            if (loc != null && !androidx.core.location.LocationManagerCompat.isLocationEnabled(loc)) return "Location is off"
         }
-        return true
+        return null
     }
+
+    private fun canReceiveFilesNow(): Boolean = missingForFiles() == null
 
     /**
      * Engine thread. The file stays on offer for a day. Members who are in range get it now; the rest get the offer the
@@ -985,6 +996,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val gf = groupFiles[fid] ?: return
         val current = gf.status[memberId] ?: return
         if (current == "done") return
+        if (status != "active") FileLog.add("group", fid, "member ${memberId.take(6)}: $current -> ${if (status == "failed") "pending (transfer broke, will retry when near)" else status}")
         val now = System.currentTimeMillis()
         when (status) {
             "active" -> {
@@ -1040,11 +1052,16 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     /** Receiver: accept or decline an offered file. */
     fun answerFile(fid: String, accept: Boolean): String? {
         val m = findFile(fid) ?: return null
+        FileLog.add("answer", fid, "answerFile accept=$accept state=${m.fstate}")
         if (m.outgoing || (m.fstate != FileState.OFFER && m.fstate != FileState.FAILED && m.fstate != FileState.DECLINED)) return null
         val peer = peerFor(m) ?: return null
         val inGroup = m.fkey != null
         // the encrypted copy and the final file are both on the phone for a moment
-        if (accept && app.filesDir.usableSpace < m.fsize * 2 + SPACE_MARGIN) return "Not enough free space for this file."
+        if (accept && app.filesDir.usableSpace < m.fsize * 2 + SPACE_MARGIN) {
+            FileLog.add("answer", fid, "refused: not enough free space")
+            return "Not enough free space for this file."
+        }
+        FileLog.add("answer", fid, "${if (accept) "accepting" else "declining"} (group=$inGroup, size ${m.fsize})")
         setFileState(fid, if (accept) FileState.RECEIVING else FileState.DECLINED)
         val reply = Envelope.encodeFileReply(Hex.decode(fid), accept)
         handler.post { sendEphemeralToMember(peer, reply) }
@@ -1070,6 +1087,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     fun cancelFile(fid: String) {
         val m = findFile(fid) ?: return
         if (!FileState.inFlight(m.fstate)) return
+        FileLog.add("cancel", fid, "cancelled by the user")
         setFileState(fid, FileState.FAILED)
         outFile(fid).delete()
         partFile(fid).delete()
@@ -1095,11 +1113,18 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Decrypts the received file into its final place. Runs on its own thread: big files take a while. */
+    fun fileLogText(): String = FileLog.text()
+    fun clearFileLog() = FileLog.clear()
+
     private val decrypting = java.util.Collections.synchronizedSet(HashSet<String>())
 
     private fun finishReceive(fid: String, encrypted: File) {
         // one decrypt per file: a second one would overwrite the same output and could mix the two
-        if (findFile(fid)?.fstate == FileState.DONE || !decrypting.add(fid)) return
+        if (findFile(fid)?.fstate == FileState.DONE || !decrypting.add(fid)) {
+            FileLog.add("decrypt", fid, "skipped: already done or already decrypting")
+            return
+        }
+        FileLog.add("decrypt", fid, "started, ${encrypted.length()} encrypted bytes")
         Thread {
             val ok = try {
                 decryptReceived(fid, encrypted)
@@ -1109,6 +1134,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 encrypted.delete()
                 decrypting.remove(fid)
             }
+            FileLog.add("decrypt", fid, if (ok) "decrypted and checked, file saved" else "decrypt FAILED (wrong key, damaged bytes or wrong size), file marked failed")
             handler.post { if (!ok) setFileState(fid, FileState.FAILED) }
         }.start()
     }
@@ -1681,6 +1707,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 if (contact == null || body.size <= 0) return true // files only from contacts
                 val fidHex = Hex.encode(body.fileId)
                 val shown = safeFileName(body.name)
+                FileLog.add("offer", fidHex, "file offered by a contact, ${body.size} bytes (waiting for Accept)")
                 addMessage(
                     Msg(
                         fidHex, senderHex, "\uD83D\uDCCE $shown", outgoing = false, ts = now, delivered = true,
@@ -1709,7 +1736,15 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 // The sender already chose to share it with the whole group: take it without asking, if this phone is ready.
                 // The offer keeps coming while the sender waits for us, so a file that did not finish is tried again here.
                 val st = existing?.fstate ?: FileState.OFFER
-                if ((st == FileState.OFFER || st == FileState.FAILED) && canReceiveFilesNow()) handler.post { answerFile(fidHex, true) }
+                if (existing == null) FileLog.add("offer", fidHex, "group file offered, size ${body.size}")
+                if (st == FileState.OFFER || st == FileState.FAILED) {
+                    if (canReceiveFilesNow()) {
+                        FileLog.add("offer", fidHex, "auto-accepting group file (state $st)")
+                        handler.post { answerFile(fidHex, true) }
+                    } else {
+                        FileLog.add("offer", fidHex, "cannot auto-accept: ${missingForFiles()}")
+                    }
+                }
                 true
             }
             is Envelope.FileReply -> {

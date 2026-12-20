@@ -157,6 +157,7 @@ private sealed interface Screen {
     object Blocked : Screen
     object Backup : Screen
     object Restore : Screen
+    object FileLogScreen : Screen
     object Nearby : Screen
     class Chat(val id: String) : Screen
     class Request(val id: String) : Screen
@@ -498,10 +499,12 @@ private fun Shell(repo: Repository) {
                     onBlocked = { open(Screen.Blocked) },
                     onBackup = { open(Screen.Backup) },
                     onRestore = { open(Screen.Restore) },
+                    onFileLog = { open(Screen.FileLogScreen) },
                 )
                 is Screen.Blocked -> BlockedScreen(repo, onBack = { back() })
                 is Screen.Backup -> BackupScreen(repo, onBack = { back() })
                 is Screen.Restore -> RestoreScreen(repo, onBack = { back() })
+                is Screen.FileLogScreen -> FileLogView(repo, onBack = { back() })
                 is Screen.Notifications -> NotificationsScreen(
                     repo,
                     onBack = { back() },
@@ -3144,9 +3147,17 @@ private val guideTopics = listOf(
         "Settings and screens",
         listOf(
             "The bottom bar has three icons: Chats (speech bubble), Me (profile) and Settings (gear).",
-            "Settings holds: Vibration feedback, How to use, Blocked people, Back up identity, Restore backup and Support. Each one opens as its own screen. Blocked people shows the whole list there, with Unblock next to each name.",
+            "Settings holds: Vibration feedback, How to use, Blocked people, Back up identity, Restore backup, File transfer log and Support. Each one opens as its own screen. Blocked people shows the whole list there, with Unblock next to each name.",
             "Me shows your name, QR code, Scan a contact, Copy my code, Send SOS and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
+        ),
+    ),
+    GuideTopic(
+        "File transfer log",
+        listOf(
+            "If a file does not go through, open Settings, then File transfer log. It lists every step of file sharing, one line each, for chats and groups: offer, accept, connecting, which radio was used, how many bytes arrived, resume, decrypt and the exact error.",
+            "Tap Copy all and paste it to whoever is helping you. It holds only short file ids, sizes, states and errors, never file contents, names or keys, and it stays on your phone.",
+            "Refresh shows the newest lines. Clear empties it. It keeps the latest part only, so it never grows large.",
         ),
     ),
     GuideTopic(
@@ -3316,7 +3327,7 @@ private fun GuideScreen(onBack: () -> Unit) {
 // ------------------------------------------------------------------ me
 
 @Composable
-private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () -> Unit, onBackup: () -> Unit, onRestore: () -> Unit) {
+private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () -> Unit, onBackup: () -> Unit, onRestore: () -> Unit, onFileLog: () -> Unit) {
     val vibrationOn by repo.haptics.collectAsState()
     val settingHaptic = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -3353,6 +3364,7 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () 
         SettingRow("Blocked people", "See who you blocked, and unblock them.", onBlocked)
         SettingRow("Back up identity", "Save your key, name, contacts and groups behind a passphrase.", onBackup)
         SettingRow("Restore backup", "Bring your identity back after a reinstall or on a new phone.") { confirmRestore = true }
+        SettingRow("File transfer log", "Every step of file sharing, 1:1 and groups. Copy it to find out why a file failed.", onFileLog)
         SettingRow("Support (Instagram)", "Opens the support page. Needs internet.") {
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
@@ -3416,6 +3428,40 @@ private fun BlockedScreen(repo: Repository, onBack: () -> Unit) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun FileLogView(repo: Repository, onBack: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var text by remember { mutableStateOf(repo.fileLogText()) }
+    var confirmClear by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        SubHeader("File transfer log") { onBack() }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = { text = repo.fileLogText() }) { Text("Refresh") }
+            TextButton(onClick = {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
+                Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
+            }) { Text("Copy all") }
+            TextButton(onClick = { confirmClear = true }) { Text("Clear") }
+        }
+        Text(
+            "Holds only short file ids, sizes, states and errors. No file contents, names or keys. It stays on this phone.",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp),
+        )
+        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+            Text(text, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear the log?") },
+            confirmButton = { TextButton(onClick = { repo.clearFileLog(); text = repo.fileLogText(); confirmClear = false }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
     }
 }
 
