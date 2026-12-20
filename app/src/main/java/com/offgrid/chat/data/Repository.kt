@@ -350,6 +350,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
     }
 
+    /** Edit is allowed for your own text for 15 minutes. */
+    fun canEdit(msg: Msg): Boolean =
+        msg.outgoing && !msg.deleted && msg.fid == null && System.currentTimeMillis() - msg.ts < EDIT_WINDOW_MS
+
     fun canChange(msg: Msg): Boolean =
         msg.outgoing && !msg.deleted && msg.fid == null && System.currentTimeMillis() - msg.ts < CHANGE_WINDOW_MS
 
@@ -367,7 +371,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     fun editMessage(chatId: String, msgId: String, rawText: String): String? {
         val text = rawText.trim()
         val msg = findMessage(chatId, msgId) ?: return "Message not found."
-        if (!canChange(msg)) return "Only your own messages from the last 24 hours can be edited."
+        if (!canEdit(msg)) return "You can edit your own message only within 15 minutes."
         if (text.isEmpty()) return "A message cannot be empty."
         if (text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return "Message is too long."
         if (text == msg.text) return null
@@ -718,7 +722,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             }
             val target = thumbFile(fid)
             target.parentFile?.mkdirs()
-            target.outputStream().use { scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+            target.outputStream().use { scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }
         } catch (_: Throwable) {
             // no preview: the bubble just shows the name
         }
@@ -2040,8 +2044,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val MAX_ALERTS = 30
         const val MAX_GROUPS = 30
         const val CHANGE_WINDOW_MS = 24L * 60 * 60 * 1000
+        const val EDIT_WINDOW_MS = 15L * 60 * 1000
         const val FILE_CHUNK = 64 * 1024
-        const val THUMB_PX = 480
+        const val THUMB_PX = 960
         const val SPACE_MARGIN = 50L * 1024 * 1024
         const val OFFER_WAIT_MS = 10 * 60_000L
         const val RESEND_MS = 4_000L

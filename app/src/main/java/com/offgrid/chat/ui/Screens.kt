@@ -33,6 +33,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,7 +116,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1267,7 +1270,8 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     val all by repo.messages.collectAsState()
     val contact = contacts.firstOrNull { it.idHex == contactId }
     val messages = all[contactId].orEmpty()
-    var text by remember { mutableStateOf("") }
+    var field by remember { mutableStateOf(TextFieldValue("")) }
+    val text = field.text
     val listState = rememberLazyListState()
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(messages.size, imeBottom) {
@@ -1317,14 +1321,14 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 onClose = { selected = null },
                 onReply = {
                     replyTo = it
-                    if (editing != null) text = "" // leaving edit mode: do not keep the old text in the box
+                    if (editing != null) field = TextFieldValue("") // leaving edit mode: do not keep the old text in the box
                     editing = null
                 },
                 onForward = { forwarding = it },
                 onEdit = {
                     editing = it
                     replyTo = null
-                    text = it.text
+                    field = TextFieldValue(it.text, TextRange(it.text.length)) // cursor at the end
                 },
             )
         } else {
@@ -1373,7 +1377,9 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             }
         }
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            Modifier.weight(1f).fillMaxWidth().pointerInput(selected != null) {
+                if (selected != null) detectTapGestures(onTap = { selected = null })
+            },
             state = listState,
             reverseLayout = true,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -1383,10 +1389,17 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 it,
                 onLongPress = { m -> selected = m },
                 selected = selected?.id == it.id,
+                selecting = selected != null,
+                onTap = { selected = null },
+                myReaction = it.reactions[repo.myId],
+                onReact = { e ->
+                    repo.react(contactId, it.id, e)
+                    selected = null
+                },
                 quoteName = it.qa?.let { a -> if (a == repo.myId) "You" else repo.nameOf(a) },
                 onSwipeReply = { m ->
                     replyTo = m
-                    if (editing != null) text = ""
+                    if (editing != null) field = TextFieldValue("")
                     editing = null
                 },
                 progress = it.fid?.let { fileProgress[it] },
@@ -1414,7 +1427,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 modifier = Modifier.align(Alignment.End).padding(end = 20.dp),
             )
         }
-        editing?.let { e -> ComposerBanner("Edit message", e.text) { editing = null; text = "" } }
+        editing?.let { e -> ComposerBanner("Edit message", e.text) { editing = null; field = TextFieldValue("") } }
         if (editing == null) {
             replyTo?.let { r ->
                 val q = repo.quoteFor(r)
@@ -1440,9 +1453,10 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 ) { Text("\uD83D\uDCCE", fontSize = 20.sp) }
             }
             TextField(
-                value = text,
-                onValueChange = {
-                    if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) text = it
+                value = field,
+                onValueChange = { v ->
+                    val it = v.text
+                    if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) field = v
                     if (it.isNotEmpty() && editing == null) repo.typing(contactId)
                 },
                 placeholder = { Text("Message") },
@@ -1461,7 +1475,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                         repo.sendMessage(contactId, text, quote = replyTo?.let { repo.quoteFor(it) })
                         replyTo = null
                     }
-                    text = ""
+                    field = TextFieldValue("")
                 },
                 enabled = text.isNotBlank(),
             ) { Text(if (editing != null) "Save" else "Send") }
@@ -1524,7 +1538,8 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     val contacts by repo.contacts.collectAsState()
     val group = groups.firstOrNull { it.chatId == chatId }
     val messages = all[chatId].orEmpty()
-    var text by remember { mutableStateOf("") }
+    var field by remember { mutableStateOf(TextFieldValue("")) }
+    val text = field.text
     val listState = rememberLazyListState()
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(messages.size, imeBottom) {
@@ -1567,14 +1582,14 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 onClose = { selected = null },
                 onReply = {
                     replyTo = it
-                    if (editing != null) text = "" // leaving edit mode: do not keep the old text in the box
+                    if (editing != null) field = TextFieldValue("") // leaving edit mode: do not keep the old text in the box
                     editing = null
                 },
                 onForward = { forwarding = it },
                 onEdit = {
                     editing = it
                     replyTo = null
-                    text = it.text
+                    field = TextFieldValue(it.text, TextRange(it.text.length)) // cursor at the end
                 },
             )
         } else {
@@ -1622,7 +1637,9 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            Modifier.weight(1f).fillMaxWidth().pointerInput(selected != null) {
+                if (selected != null) detectTapGestures(onTap = { selected = null })
+            },
             state = listState,
             reverseLayout = true,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -1636,10 +1653,17 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                     senderName = repo.nameOf(it.senderId),
                     onLongPress = { m -> selected = m },
                     selected = selected?.id == it.id,
+                    selecting = selected != null,
+                    onTap = { selected = null },
+                    myReaction = it.reactions[repo.myId],
+                    onReact = { e ->
+                        repo.react(chatId, it.id, e)
+                        selected = null
+                    },
                     quoteName = it.qa?.let { a -> if (a == repo.myId) "You" else repo.nameOf(a) },
                     onSwipeReply = { m ->
                         replyTo = m
-                        if (editing != null) text = ""
+                        if (editing != null) field = TextFieldValue("")
                         editing = null
                     },
                     progress = it.fid?.let { f -> fileProgress[f] },
@@ -1669,7 +1693,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 modifier = Modifier.align(Alignment.End).padding(end = 20.dp),
             )
         }
-        editing?.let { e -> ComposerBanner("Edit message", e.text) { editing = null; text = "" } }
+        editing?.let { e -> ComposerBanner("Edit message", e.text) { editing = null; field = TextFieldValue("") } }
         if (editing == null) {
             replyTo?.let { r ->
                 val q = repo.quoteFor(r)
@@ -1685,9 +1709,10 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 ) { Text("\uD83D\uDCCE", fontSize = 20.sp) }
             }
             TextField(
-                value = text,
-                onValueChange = {
-                    if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) text = it
+                value = field,
+                onValueChange = { v ->
+                    val it = v.text
+                    if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) field = v
                     if (it.isNotEmpty() && editing == null) repo.typing(chatId)
                 },
                 placeholder = { Text("Message the group") },
@@ -1706,7 +1731,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                         repo.sendGroupMessage(chatId, text, quote = replyTo?.let { repo.quoteFor(it) })
                         replyTo = null
                     }
-                    text = ""
+                    field = TextFieldValue("")
                 },
                 enabled = text.isNotBlank(),
             ) { Text(if (editing != null) "Save" else "Send") }
@@ -2382,6 +2407,10 @@ private fun Bubble(
     progress: Int? = null,
     thumbPath: String? = null,
     selected: Boolean = false,
+    selecting: Boolean = false,
+    onTap: (() -> Unit)? = null,
+    onReact: ((String) -> Unit)? = null,
+    myReaction: String? = null,
     quoteName: String? = null,
     onSwipeReply: ((Msg) -> Unit)? = null,
     detail: String? = null,
@@ -2401,7 +2430,6 @@ private fun Bubble(
     val threshold = with(LocalDensity.current) { 56.dp.toPx() }
     Column(
         Modifier.fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent)
             .offset { IntOffset(dx.toInt(), 0) }
             .then(
                 if (onSwipeReply != null && !msg.deleted) {
@@ -2428,6 +2456,23 @@ private fun Bubble(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             )
         }
+        if (selected && onReact != null && !msg.deleted) {
+            ReactionStrip(myReaction, onReact)
+            Spacer(Modifier.height(4.dp))
+        }
+        // time and ticks sit inside the bubble, bottom right
+        @Composable
+        fun MetaRow(color: Color, seenColor: Color) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (outgoing && !msg.deleted && msg.fid == null) {
+                    Text(if (msg.delivered || msg.seen) "✓✓" else "✓", fontSize = 11.sp, color = if (msg.seen) seenColor else color)
+                    Text(" · ", fontSize = 11.sp, color = color)
+                }
+                Text((if (msg.edited && !msg.deleted) "edited · " else "") + formatTime(msg.ts), fontSize = 11.sp, color = color)
+            }
+        }
+        val onBubble = (if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.75f)
+        val seenOnBubble = if (outgoing) Color(0xFF9BE7FF) else seenBlue
         // a picture has no coloured bubble around it, like WhatsApp
         val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, msg.fid, thumbPath, msg.fstate) {
             value = withContext(Dispatchers.IO) {
@@ -2440,42 +2485,53 @@ private fun Bubble(
             Modifier
                 .widthIn(max = 280.dp)
                 .clip(RoundedCornerShape(16.dp))
+                .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp)) else Modifier)
                 .background(
                     if (bare) Color.Transparent
                     else if (msg.deleted) MaterialTheme.colorScheme.surfaceVariant
                     else if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                 )
-                .pointerInput(msg.id) { detectTapGestures(onLongPress = { onLongPress?.invoke(msg) }) }
+                .pointerInput(msg.id, selecting) { detectTapGestures(onLongPress = { onLongPress?.invoke(msg) }, onTap = { if (selecting) onTap?.invoke() }) }
                 .padding(horizontal = if (bare) 0.dp else 12.dp, vertical = if (bare) 0.dp else 8.dp),
         ) {
             if (msg.deleted) {
-                Text(
-                    "This message was deleted",
-                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        "This message was deleted",
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    MetaRow(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f), seenBlue)
+                }
             } else if (msg.fid != null) {
                 Column {
                     preview?.let { bmp ->
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = msg.fname,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .widthIn(max = 240.dp)
-                                .heightIn(max = 240.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .pointerInput(msg.id, msg.fstate) {
-                                    detectTapGestures(
-                                        onLongPress = { onLongPress?.invoke(msg) },
-                                        onTap = {
-                                            // a file that is here opens in a viewer app; otherwise show the preview bigger
-                                            if (msg.fpath != null && (outgoing || msg.fstate == FileState.DONE) && onFile != null) onFile.invoke(msg, "open")
-                                            else bigPreview = true
-                                        },
-                                    )
-                                },
-                        )
+                        Box {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = msg.fname,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .widthIn(max = 280.dp)
+                                    .heightIn(max = 320.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .pointerInput(msg.id, msg.fstate, selecting) {
+                                        detectTapGestures(
+                                            onLongPress = { onLongPress?.invoke(msg) },
+                                            onTap = {
+                                                // a file that is here opens in a viewer app; otherwise show the preview bigger
+                                                if (selecting) onTap?.invoke()
+                                                else if (msg.fpath != null && (outgoing || msg.fstate == FileState.DONE) && onFile != null) onFile.invoke(msg, "open")
+                                                else bigPreview = true
+                                            },
+                                        )
+                                    },
+                            )
+                            Box(
+                                Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) { MetaRow(Color.White, Color(0xFF9BE7FF)) }
+                        }
                         Spacer(Modifier.height(6.dp))
                     }
                     // with a preview picture, the name only shows once the file is here
@@ -2488,6 +2544,7 @@ private fun Bubble(
                             color = if (outgoing && preview == null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                    if (preview == null) Box(Modifier.align(Alignment.End)) { MetaRow(onBubble, seenOnBubble) }
                     if (bigPreview) {
                         preview?.let { bmp ->
                             androidx.compose.ui.window.Dialog(onDismissRequest = { bigPreview = false }) {
@@ -2538,6 +2595,7 @@ private fun Bubble(
                         msg.text,
                         color = if (outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     )
+                    Box(Modifier.align(Alignment.End)) { MetaRow(onBubble, seenOnBubble) }
                 }
             }
         }
@@ -2580,21 +2638,57 @@ private fun Bubble(
                 }
             }
         }
-        Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (outgoing && !msg.deleted && msg.fid == null) {
-                Text(
-                    if (msg.delivered || msg.seen) "✓✓" else "✓",
-                    fontSize = 11.sp,
-                    color = if (msg.seen) seenBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(" · ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text(
-                (if (msg.edited && !msg.deleted) "edited · " else "") + formatTime(msg.ts),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    }
+}
+
+private val moreEmojis = listOf(
+    "😀", "😁", "😅", "🤣", "😊", "😍", "😘", "😎", "🤔", "😴", "😡", "😭",
+    "🥳", "🤩", "😇", "🙄", "😬", "🤗", "😱", "🥺", "😢", "😤", "🤝", "👏",
+    "🙌", "👌", "✌️", "🤞", "💪", "👀", "🔥", "🎉", "💯", "✅", "❌", "⭐",
+    "💔", "💙", "💚", "💛", "🧡", "💜", "🖤", "🤍", "🌹", "🎂", "☕", "🚀",
+)
+
+/** The quick reaction choices shown next to the selected message, with a + for more emojis. */
+@Composable
+private fun ReactionStrip(mine: String?, onReact: (String) -> Unit) {
+    var more by remember { mutableStateOf(false) }
+    Row(
+        Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        reactionChoices.forEach { e ->
+            Box(
+                Modifier.clip(CircleShape)
+                    .background(if (mine == e) MaterialTheme.colorScheme.outline else Color.Transparent)
+                    .clickable { onReact(e) }.padding(6.dp),
+            ) { Text(e, fontSize = 22.sp) }
         }
+        Box(Modifier.size(36.dp).clip(CircleShape).clickable { more = true }, contentAlignment = Alignment.Center) {
+            Text("+", fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (more) {
+        AlertDialog(
+            onDismissRequest = { more = false },
+            title = { Text("React") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    moreEmojis.chunked(6).forEach { rowEmojis ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            rowEmojis.forEach { e ->
+                                Box(
+                                    Modifier.clip(CircleShape).clickable {
+                                        more = false
+                                        onReact(e)
+                                    }.padding(6.dp),
+                                ) { Text(e, fontSize = 24.sp) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { more = false }) { Text("Close") } },
+        )
     }
 }
 
@@ -2729,7 +2823,7 @@ private fun MessageActionBar(
                         onClose()
                     }
                 }
-                if (mine && changeable && msg.fid == null) { // only your own text can be edited, never a file
+                if (repo.canEdit(msg)) { // only your own text can be edited, never a file
                     Action(Glyph.EDIT, "Edit") {
                         onEdit(msg)
                         onClose()
@@ -2737,22 +2831,6 @@ private fun MessageActionBar(
                 }
             }
             Action(Glyph.DELETE, "Delete", MaterialTheme.colorScheme.error) { confirmDelete = true }
-        }
-        if (!msg.deleted) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center) {
-                Row(Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 6.dp)) {
-                    reactionChoices.forEach { e ->
-                        Box(
-                            Modifier.clip(CircleShape)
-                                .background(if (msg.reactions[repo.myId] == e) MaterialTheme.colorScheme.outline else Color.Transparent)
-                                .clickable {
-                                    repo.react(chatId, msg.id, e)
-                                    onClose()
-                                }.padding(8.dp),
-                        ) { Text(e, fontSize = 22.sp) }
-                    }
-                }
-            }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
     }
@@ -2948,11 +3026,11 @@ private val guideTopics = listOf(
         "Message actions",
         listOf(
             "Photos: a picture shows without a coloured bubble. Tap a picture to see it bigger; on a photo you received and downloaded, tap opens it in a viewer. A photo you sent can be viewed here too, even before the others have received it.",
-            "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X or press Back to close.",
+            "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X, press Back or tap anywhere else to close.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",
-            "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",
+            "React: the six emojis appear right above the message you selected; tap + for more. Tap the same one again to remove it. Everyone in the chat sees reactions.",
             "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself can be forwarded too, as long as you have not deleted that message.",
-            "Edit: change your own text message. It never shows on a file, and never on a message someone else sent. An Edit message bar appears above the box; change the text and tap Save (X cancels). Shows an edited tag. Works for 24 hours.",
+            "Edit: change your own text message, within 15 minutes of sending. The old message shows in the bar above the box and the cursor is at its end. It never shows on a file, and never on a message someone else sent. An Edit message bar appears above the box; change the text and tap Save (X cancels). Shows an edited tag.",
             "Delete for everyone: removes your own message for both of you and shows This message was deleted. Works for 24 hours.",
             "Delete for me: removes a message only on your phone.",
             "Edit and Delete for everyone need the other person to have the latest version of the app, and to be in range or reachable by relay.",
