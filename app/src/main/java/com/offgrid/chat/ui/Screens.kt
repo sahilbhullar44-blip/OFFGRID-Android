@@ -93,6 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -2430,6 +2431,13 @@ private fun Bubble(
     val threshold = with(LocalDensity.current) { 56.dp.toPx() }
     Column(
         Modifier.fillMaxWidth()
+            .drawBehind {
+                // the selected message gets a light band across the whole screen width, like WhatsApp
+                if (selected) {
+                    val pad = 16.dp.toPx()
+                    drawRect(Color(0xFF3B63E5).copy(alpha = 0.18f), topLeft = Offset(-pad, 0f), size = androidx.compose.ui.geometry.Size(size.width + 2 * pad, size.height))
+                }
+            }
             .offset { IntOffset(dx.toInt(), 0) }
             .then(
                 if (onSwipeReply != null && !msg.deleted) {
@@ -2485,7 +2493,6 @@ private fun Bubble(
             Modifier
                 .widthIn(max = 280.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp)) else Modifier)
                 .background(
                     if (bare) Color.Transparent
                     else if (msg.deleted) MaterialTheme.colorScheme.surfaceVariant
