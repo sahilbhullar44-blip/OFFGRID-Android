@@ -2675,7 +2675,7 @@ private fun MessageActionBar(
                         onClose()
                     }
                 }
-                if (mine && changeable) {
+                if (mine && changeable && msg.fid == null) { // only your own text can be edited, never a file
                     Action(Glyph.EDIT, "Edit") {
                         onEdit(msg)
                         onClose()
@@ -2896,7 +2896,7 @@ private val guideTopics = listOf(
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",
             "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",
             "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself cannot be forwarded from here.",
-            "Edit: change your own message. An Edit message bar appears above the box; change the text and tap Save (X cancels). Shows an edited tag. Works for 24 hours.",
+            "Edit: change your own text message. It never shows on a file, and never on a message someone else sent. An Edit message bar appears above the box; change the text and tap Save (X cancels). Shows an edited tag. Works for 24 hours.",
             "Delete for everyone: removes your own message for both of you and shows This message was deleted. Works for 24 hours.",
             "Delete for me: removes a message only on your phone.",
             "Edit and Delete for everyone need the other person to have the latest version of the app, and to be in range or reachable by relay.",
