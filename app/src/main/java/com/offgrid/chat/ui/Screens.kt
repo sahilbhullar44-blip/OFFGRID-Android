@@ -152,6 +152,7 @@ import java.util.Locale
 private sealed interface Screen {
     object Chats : Screen
     object Me : Screen
+    object Settings : Screen
     object Nearby : Screen
     class Chat(val id: String) : Screen
     class Request(val id: String) : Screen
@@ -469,6 +470,7 @@ private fun Shell(repo: Repository) {
                     onBell = { screen = Screen.Notifications },
                 )
                 is Screen.Me -> MeScreen(repo, onScan = scan, onGuide = { screen = Screen.Guide })
+                is Screen.Settings -> SettingsScreen(repo)
                 is Screen.Notifications -> NotificationsScreen(
                     repo,
                     onBack = { screen = Screen.Chats },
@@ -492,7 +494,7 @@ private fun Shell(repo: Repository) {
                 )
             }
         }
-        if (screen is Screen.Chats || screen is Screen.Me) {
+        if (screen is Screen.Chats || screen is Screen.Me || screen is Screen.Settings) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(Modifier.fillMaxWidth()) {
                 val allMessages by repo.messages.collectAsState()
@@ -500,6 +502,7 @@ private fun Shell(repo: Repository) {
                 val totalUnread = allMessages.entries.sumOf { (id, list) -> unreadCount(list, readTimes[id] ?: 0L) }
                 TabButton("Chats", screen is Screen.Chats, Modifier.weight(1f), badge = totalUnread) { screen = Screen.Chats }
                 TabButton("Me", screen is Screen.Me, Modifier.weight(1f)) { screen = Screen.Me }
+                TabButton("Settings", screen is Screen.Settings, Modifier.weight(1f)) { screen = Screen.Settings }
             }
         }
     }
@@ -540,6 +543,16 @@ private fun TabButton(label: String, active: Boolean, modifier: Modifier, badge:
                             },
                             tint, style = line,
                         )
+                    } else if (label == "Settings") {
+                        // a gear
+                        drawCircle(tint, radius = 6.5f, center = Offset(12f, 12f), style = line)
+                        drawCircle(tint, radius = 2.5f, center = Offset(12f, 12f), style = line)
+                        for (k in 0 until 8) {
+                            val a = Math.toRadians(k * 45.0)
+                            val c = Math.cos(a).toFloat()
+                            val sn = Math.sin(a).toFloat()
+                            drawLine(tint, Offset(12f + 8f * c, 12f + 8f * sn), Offset(12f + 10.5f * c, 12f + 10.5f * sn), strokeWidth = 2.6f, cap = StrokeCap.Round)
+                        }
                     } else {
                         // a person
                         drawCircle(tint, radius = 4.5f, center = Offset(12f, 8f), style = line)
@@ -3180,7 +3193,7 @@ private val guideTopics = listOf(
             "Press and hold a message to reply, copy, forward, edit, delete or react. See Message actions. Swipe a message to the right to reply quickly.",
             "If the person is out of range, the message waits and is delivered when you meet or when another phone carries it. It is kept for 24 hours.",
             "While someone is typing you see typing… under their name. In a group it shows who is typing, such as Amit and Riya are typing…. It only shows for people in range.",
-            "A number on a chat shows unread messages. At the bottom, the Chats icon shows the total as a small badge, and the Me icon opens your profile. Notifications list the latest unread messages.",
+            "A number on a chat shows unread messages. At the bottom there are three icons: Chats (a speech bubble, with the total unread as a small badge), Me (your profile, QR code and SOS) and Settings (a gear). Notifications list the latest unread messages.",
             "In the Chats list: swipe a row right to delete it (you are asked first), swipe it left to mute or unmute it. A short message tells you which one happened, and a muted chat shows a small grey crossed bell under its time. Works for contacts and groups.",
         ),
     ),
@@ -3202,7 +3215,7 @@ private val guideTopics = listOf(
         "Message actions",
         listOf(
             "Photos: a picture shows without a coloured bubble, with the time in a small tag on it. Tap it to see it full screen in its real shape, never stretched. At the bottom there is a download icon: on a photo that is on your phone it saves the file to Downloads/OFFGRID; on a photo you have not received yet it starts the download. Open sends it to another app. A photo you sent can be viewed too, even before the others have it. Until a photo is downloaded you see its small preview.",
-            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close. The phone gives a short vibration when you press and hold, swipe to reply, tap Forward or pick a reaction. Me, then Vibration feedback switches it off.",
+            "Press and hold a message to select it. A light band shows across the row and the top bar turns into small icons: Reply, Copy, Forward, Edit and Delete. The six reaction emojis (and a + for more) float above the message. Tap the X, press Back or tap anywhere else to close. The phone gives a short vibration when you press and hold, swipe to reply, tap Forward or pick a reaction. Settings (the gear at the bottom), then Vibration feedback switches it off.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes. The time and ticks sit at the bottom right inside each message, time first and then the ticks; two ticks mean delivered and light blue means seen.",
             "React: pick one of the six emojis above the selected message, or tap + for 48 more. Tap the same one again to remove it. Everyone in the chat sees reactions.",
             "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself can be forwarded too, as long as you have not deleted that message.",
@@ -3318,6 +3331,31 @@ private fun GuideScreen(onBack: () -> Unit) {
 // ------------------------------------------------------------------ me
 
 @Composable
+private fun SettingsScreen(repo: Repository) {
+    val vibrationOn by repo.haptics.collectAsState()
+    val settingHaptic = LocalHapticFeedback.current
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Header("Settings") {}
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Vibration feedback", fontSize = 16.sp)
+                Text(
+                    "A short vibration on press and hold, swipe to reply, Forward, reactions and the bottom bar.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = vibrationOn, onCheckedChange = {
+                repo.setHaptics(it)
+                if (it) settingHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            })
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+    }
+}
+
+@Composable
 private fun MeScreen(repo: Repository, onScan: () -> Unit, onGuide: () -> Unit) {
     val name by repo.name.collectAsState()
     val sosAt by repo.sosSentAt.collectAsState()
@@ -3357,18 +3395,6 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit, onGuide: () -> Unit) 
         )
         Spacer(Modifier.height(16.dp))
         Button(onClick = onScan) { Text("Scan a contact") }
-        val vibrationOn by repo.haptics.collectAsState()
-        val settingHaptic = LocalHapticFeedback.current
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Vibration feedback", fontSize = 15.sp)
-                Text("A short vibration on press and hold, swipe and forward.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(checked = vibrationOn, onCheckedChange = {
-                repo.setHaptics(it)
-                if (it) settingHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            })
-        }
         TextButton(onClick = {
             clipboard.setText(AnnotatedString(card))
             Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
