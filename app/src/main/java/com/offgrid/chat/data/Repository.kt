@@ -375,8 +375,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Sends the text of a message to another chat (a contact, or a group by its chat id). */
-    fun forwardMessage(toChatId: String, text: String) {
-        if (toChatId.startsWith(Group.GROUP_PREFIX)) sendGroupMessage(toChatId, text, forwarded = true) else sendMessage(toChatId, text, forwarded = true)
+    /** Sends a copy of a text to another chat, marked as forwarded. Returns an error text, or null when it was sent. */
+    fun forwardMessage(toChatId: String, text: String): String? {
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return "That message is too long to forward."
+        if (toChatId.startsWith(Group.GROUP_PREFIX)) {
+            val group = _groups.value.firstOrNull { it.chatId == toChatId } ?: return "Group not found."
+            if (group.members.all { _blocked.value.containsKey(it.idHex) }) return "Nobody in ${group.name} can receive it."
+            sendGroupMessage(toChatId, text, forwarded = true)
+        } else {
+            val contact = _contacts.value.firstOrNull { it.idHex == toChatId } ?: return "Contact not found."
+            if (_blocked.value.containsKey(toChatId)) return "You blocked ${contact.name}."
+            sendMessage(toChatId, text, forwarded = true)
+        }
+        return null
     }
 
     /**

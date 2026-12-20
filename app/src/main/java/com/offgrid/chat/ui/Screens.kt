@@ -2551,45 +2551,79 @@ private fun MessageActionsDialog(
     )
 }
 
-/** Pick a contact or group to send a copy of the message to. */
+/** Pick one or more contacts or groups to send a copy of the message (or the file) to. */
 @Composable
 private fun ForwardDialog(repo: Repository, msg: Msg, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val contacts by repo.contacts.collectAsState()
     val groups by repo.groups.collectAsState()
-    // A file goes as a new transfer; a text goes as a message with the Forwarded mark.
-    fun pick(chatId: String): String {
-        if (msg.fid != null) return repo.forwardFile(chatId, msg) ?: "Sending the file in the background"
-        repo.forwardMessage(chatId, msg.text)
-        return "Forwarded"
+    val withReady = rememberNearbyWifiPermission() // a file needs Wi-Fi, Bluetooth and the nearby permissions
+    var query by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf(setOf<String>()) }
+    val q = query.trim()
+    val entries = (groups.map { it.chatId to (it.name + "  ·  group") } + contacts.map { it.idHex to it.name })
+        .filter { q.isEmpty() || it.second.contains(q, true) }
+        .sortedBy { it.second.lowercase() }
+
+    fun send() {
+        var error: String? = null
+        picked.forEach { id ->
+            val e = if (msg.fid != null) repo.forwardFile(id, msg) else repo.forwardMessage(id, msg.text)
+            if (e != null && error == null) error = e
+        }
+        val done = picked.size
+        Toast.makeText(
+            context,
+            error ?: if (msg.fid != null) "Sending the file to $done in the background" else if (done == 1) "Forwarded" else "Forwarded to $done chats",
+            Toast.LENGTH_SHORT,
+        ).show()
+        onDismiss()
     }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Forward to") },
+        title = { Text(if (msg.fid != null) "Forward file to" else "Forward to") },
         text = {
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                if (contacts.isEmpty() && groups.isEmpty()) Text("No chats yet.")
-                groups.forEach { g ->
-                    Text(
-                        g.name + "  ·  group",
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            Toast.makeText(context, pick(g.chatId), Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }.padding(vertical = 12.dp),
+            Column {
+                if (contacts.isEmpty() && groups.isEmpty()) {
+                    Text("No chats yet.")
+                } else {
+                    TextField(
+                        value = query,
+                        onValueChange = { if (it.length <= 40) query = it },
+                        placeholder = { Text("Search") },
+                        singleLine = true,
+                        colors = fieldColors(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                }
-                contacts.forEach { c ->
-                    Text(
-                        c.name,
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            Toast.makeText(context, pick(c.idHex), Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }.padding(vertical = 12.dp),
-                    )
+                    Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(top = 4.dp)) {
+                        if (entries.isEmpty()) Text("No chats match.", modifier = Modifier.padding(vertical = 12.dp))
+                        entries.forEach { (id, label) ->
+                            val on = id in picked
+                            Row(
+                                Modifier.fillMaxWidth().clickable { picked = if (on) picked - id else picked + id },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = on, onCheckedChange = { picked = if (on) picked - id else picked + id })
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            TextButton(onClick = {
+                if (picked.isEmpty()) {
+                    Toast.makeText(context, "Pick a chat first", Toast.LENGTH_SHORT).show()
+                } else if (msg.fid != null) {
+                    withReady { send() }
+                } else {
+                    send()
+                }
+            }) { Text(if (picked.isEmpty()) "Send" else "Send (${picked.size})") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -2665,7 +2699,7 @@ private val guideTopics = listOf(
         listOf(
             "Press and hold a message to open its menu.",
             "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",
-            "Copy: copies the text (for a file, its name). Forward: sends a copy to another contact or group, marked Forwarded with a small arrow. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to the other chat. A file you sent yourself cannot be forwarded from here.",
+            "Copy: copies the text (for a file, its name). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself cannot be forwarded from here.",
             "Edit: change your own message. Shows an edited tag. Works for 24 hours.",
             "Delete for everyone: removes your own message for both of you and shows This message was deleted. Works for 24 hours.",
             "Delete for me: removes a message only on your phone.",
