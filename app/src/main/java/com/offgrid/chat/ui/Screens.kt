@@ -1415,6 +1415,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                             "decline" -> repo.answerFile(fid, false)
                             "cancel" -> repo.cancelFile(fid)
                             "open" -> openReceivedFile(toastContext, m)
+                            "save" -> saveCopyToPhone(toastContext, m)
                         }
                     }
                 },
@@ -1680,6 +1681,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                                 "decline" -> repo.answerFile(fid, false)
                                 "cancel" -> repo.cancelFile(fid)
                                 "open" -> openReceivedFile(toastContext, m)
+                                "save" -> saveCopyToPhone(toastContext, m)
                             }
                         }
                     },
@@ -2259,6 +2261,91 @@ private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String
     }
 }
 
+/** Full-screen view of a picture at its real shape (never stretched), with Download or Save and Open. */
+@Composable
+private fun FullPreview(
+    msg: Msg,
+    thumb: androidx.compose.ui.graphics.ImageBitmap?,
+    outgoing: Boolean,
+    onDismiss: () -> Unit,
+    onFile: ((Msg, String) -> Unit)?,
+) {
+    // the real picture when the file is on this phone, else the small preview we have
+    val full by produceState(thumb, msg.fpath) {
+        value = withContext(Dispatchers.IO) {
+            val f = msg.fpath?.let { File(it) }?.takeIf { it.exists() } ?: return@withContext thumb
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            if (bounds.outWidth <= 0) return@withContext thumb
+            var sample = 1
+            while (bounds.outWidth / sample > 2400 || bounds.outHeight / sample > 2400) sample *= 2
+            BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap() ?: thumb
+        }
+    }
+    val here = msg.fpath != null && (outgoing || msg.fstate == FileState.DONE)
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onDismiss)) {
+            full?.let { bmp ->
+                Image(
+                    bitmap = bmp,
+                    contentDescription = msg.fname,
+                    contentScale = ContentScale.Fit, // keeps the real shape, no stretching
+                    modifier = Modifier.fillMaxSize().padding(vertical = 72.dp),
+                )
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) { Text("✕", fontSize = 22.sp, color = Color.White) }
+            Row(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
+                if (here) {
+                    TextButton(onClick = { onFile?.invoke(msg, "save") }) { Text("Download", color = Color.White) }
+                    TextButton(onClick = { onFile?.invoke(msg, "open") }) { Text("Open", color = Color.White) }
+                } else if (!outgoing && onFile != null) {
+                    TextButton(onClick = {
+                        onFile(msg, "accept")
+                        onDismiss()
+                    }) { Text("Download", color = Color.White) }
+                }
+            }
+        }
+    }
+}
+
+/** Copies a file that is on this phone to the Downloads folder (OFFGRID subfolder). */
+private fun saveCopyToPhone(context: android.content.Context, msg: Msg) {
+    val file = msg.fpath?.let { File(it) }?.takeIf { it.exists() }
+    if (file == null) {
+        Toast.makeText(context, "The file is not on this phone.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val name = msg.fname ?: file.name
+    val ok = try {
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, mime)
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/OFFGRID")
+            }
+            val uri = context.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            if (uri == null) {
+                false
+            } else {
+                context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                true
+            }
+        } else {
+            val dir = File(context.getExternalFilesDir(null), "Download").apply { mkdirs() }
+            file.copyTo(File(dir, name), overwrite = true)
+            true
+        }
+    } catch (_: Exception) {
+        false
+    }
+    Toast.makeText(context, if (ok) "Saved to Downloads/OFFGRID" else "Could not save the file.", Toast.LENGTH_SHORT).show()
+}
+
 private fun formatSize(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> String.format("%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
     bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
@@ -2535,8 +2622,8 @@ private fun Bubble(
                                     },
                             )
                             Box(
-                                Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black.copy(alpha = 0.4f)).padding(horizontal = 4.dp, vertical = 1.dp),
                             ) { MetaRow(Color.White, Color(0xFF9BE7FF)) }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -2553,16 +2640,13 @@ private fun Bubble(
                     }
                     if (preview == null) Box(Modifier.align(Alignment.End)) { MetaRow(onBubble, seenOnBubble) }
                     if (bigPreview) {
-                        preview?.let { bmp ->
-                            androidx.compose.ui.window.Dialog(onDismissRequest = { bigPreview = false }) {
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = msg.fname,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { bigPreview = false },
-                                )
-                            }
-                        }
+                        FullPreview(
+                            msg = msg,
+                            thumb = preview,
+                            outgoing = outgoing,
+                            onDismiss = { bigPreview = false },
+                            onFile = onFile,
+                        )
                     }
                 }
             } else {
@@ -2645,7 +2729,10 @@ private fun Bubble(
                     }
                     FileState.WAITING, FileState.SENDING, FileState.RECEIVING ->
                         TextButton(onClick = { onFile(msg, "cancel") }) { Text("Cancel") }
-                    FileState.DONE -> if (!outgoing || msg.fpath != null) TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
+                    FileState.DONE -> if (!outgoing || msg.fpath != null) {
+                        TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
+                        TextButton(onClick = { onFile(msg, "save") }) { Text("Save") }
+                    }
                     else -> if (!outgoing) TextButton(onClick = { onFile(msg, "accept") }) { Text("Download") }
                 }
             }
@@ -3037,7 +3124,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "Message actions",
         listOf(
-            "Photos: a picture shows without a coloured bubble. Tap a picture to see it bigger; on a photo you received and downloaded, tap opens it in a viewer. A photo you sent can be viewed here too, even before the others have received it.",
+            "Photos: a picture shows without a coloured bubble. Tap a picture to see it full screen at its real shape (never stretched), with Download or Save to put it in your phone Downloads folder, and Open; on a photo you received and downloaded, tap opens it in a viewer. A photo you sent can be viewed here too, even before the others have received it.",
             "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X, press Back or tap anywhere else to close.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",
             "React: the six emojis appear right above the message you selected; tap + for more. Tap the same one again to remove it. Everyone in the chat sees reactions.",
