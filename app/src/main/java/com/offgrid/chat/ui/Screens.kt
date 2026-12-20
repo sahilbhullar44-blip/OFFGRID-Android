@@ -48,6 +48,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1407,6 +1409,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 TextButton(onClick = { repo.unblock(contactId) }) { Text("Unblock") }
             }
         } else {
+        if (editing == null) PasteFileBar { m -> withWifiPermission { repo.forwardFile(contactId, m)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() } } }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (editing == null) {
                 TextButton(
@@ -1649,6 +1652,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 ComposerBanner("Replying to " + (if (r.outgoing) "You" else repo.nameOf(q.authorHex)), q.text) { replyTo = null }
             }
         }
+        if (editing == null) PasteFileBar { m -> withWifiPermission { repo.forwardFile(chatId, m)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() } } }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (editing == null) {
                 TextButton(
@@ -2540,6 +2544,34 @@ private fun Bubble(
     }
 }
 
+/** A file copied with the Copy action; the paste bar in any chat sends it on as a new transfer. */
+private object FileClipboard {
+    var msg by mutableStateOf<Msg?>(null)
+}
+
+/** Shown above the message box while a file is copied: Paste sends it to this chat, X forgets it. */
+@Composable
+private fun PasteFileBar(onPaste: (Msg) -> Unit) {
+    val m = FileClipboard.msg ?: return
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(start = 12.dp, top = 6.dp, bottom = 6.dp)) {
+            Text("Copied file", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+            Text(m.fname ?: "file", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(onClick = {
+            onPaste(m)
+            FileClipboard.msg = null
+        }) { Text("Paste") }
+        TextButton(onClick = { FileClipboard.msg = null }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+            GlyphIcon(Glyph.CLOSE, MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
 private enum class Glyph { CLOSE, REPLY, COPY, FORWARD, EDIT, DELETE }
 
 /** Small line icons for the message action bar. */
@@ -2624,8 +2656,17 @@ private fun MessageActionBar(
                 }
                 // a file has no text to copy: copy its name instead of the clip mark line
                 Action(Glyph.COPY, "Copy") {
-                    clipboard.setText(AnnotatedString(if (msg.fid != null) (msg.fname ?: msg.text) else msg.text))
-                    Toast.makeText(context, if (msg.fid != null) "File name copied" else "Copied", Toast.LENGTH_SHORT).show()
+                    if (msg.fid != null) {
+                        if (msg.fstate == FileState.DONE && msg.fpath != null) {
+                            FileClipboard.msg = msg
+                            Toast.makeText(context, "File copied. Open any chat and tap Paste.", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, "Only a file that is on your phone can be copied.", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        clipboard.setText(AnnotatedString(msg.text))
+                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                    }
                     onClose()
                 }
                 if (canForward) {
@@ -2854,7 +2895,7 @@ private val guideTopics = listOf(
             "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X or press Back to close.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",
             "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",
-            "Copy: copies the text (for a file, its name). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself cannot be forwarded from here.",
+            "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself cannot be forwarded from here.",
             "Edit: change your own message. An Edit message bar appears above the box; change the text and tap Save (X cancels). Shows an edited tag. Works for 24 hours.",
             "Delete for everyone: removes your own message for both of you and shows This message was deleted. Works for 24 hours.",
             "Delete for me: removes a message only on your phone.",
