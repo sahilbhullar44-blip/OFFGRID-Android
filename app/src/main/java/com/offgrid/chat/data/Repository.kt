@@ -787,10 +787,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
         val plainSize = total
         makeThumb(fidHex, shownName, uri, null)
+        // keep a plain copy of what we sent, so it can be opened, copied and forwarded later
+        val keptCopy = try {
+            val dir = File(app.filesDir, "sent").apply { mkdirs() }
+            val copy = File(dir, fidHex.take(8) + "_" + shownName)
+            app.contentResolver.openInputStream(uri)?.use { src -> copy.outputStream().use { src.copyTo(it) } }
+            copy.takeIf { it.length() == plainSize }?.absolutePath ?: run { copy.delete(); null }
+        } catch (_: Exception) {
+            null
+        }
         addMessage(
             Msg(
                 fidHex, chatId, "\uD83D\uDCCE $shownName", outgoing = true, ts = System.currentTimeMillis(), delivered = false,
-                fid = fidHex, fname = shownName, fsize = plainSize, fstate = FileState.WAITING,
+                fid = fidHex, fname = shownName, fsize = plainSize, fstate = FileState.WAITING, fpath = keptCopy,
                 fkey = groupKey?.let { Hex.encode(it) },
             ),
         )

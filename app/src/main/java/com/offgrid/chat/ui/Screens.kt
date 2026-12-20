@@ -2467,7 +2467,7 @@ private fun Bubble(
                                         onLongPress = { onLongPress?.invoke(msg) },
                                         onTap = {
                                             // a file that is here opens in a viewer app; otherwise show the preview bigger
-                                            if (!outgoing && msg.fstate == FileState.DONE && onFile != null) onFile.invoke(msg, "open")
+                                            if (msg.fpath != null && (outgoing || msg.fstate == FileState.DONE) && onFile != null) onFile.invoke(msg, "open")
                                             else bigPreview = true
                                         },
                                     )
@@ -2572,7 +2572,7 @@ private fun Bubble(
                     }
                     FileState.WAITING, FileState.SENDING, FileState.RECEIVING ->
                         TextButton(onClick = { onFile(msg, "cancel") }) { Text("Cancel") }
-                    FileState.DONE -> if (!outgoing) TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
+                    FileState.DONE -> if (!outgoing || msg.fpath != null) TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
                     else -> if (!outgoing) TextButton(onClick = { onFile(msg, "accept") }) { Text("Download") }
                 }
             }
@@ -2683,7 +2683,7 @@ private fun MessageActionBar(
     val changeable = repo.canChange(msg)
     var confirmDelete by remember { mutableStateOf(false) }
     val tint = MaterialTheme.colorScheme.onSurface
-    val canForward = msg.fid == null || (!mine && msg.fstate == FileState.DONE && msg.fpath != null)
+    val canForward = msg.fid == null || (msg.fpath != null && (mine || msg.fstate == FileState.DONE))
 
     @Composable
     fun Action(glyph: Glyph, label: String, color: Color = tint, onClick: () -> Unit) {
@@ -2708,11 +2708,11 @@ private fun MessageActionBar(
                 // a file has no text to copy: copy its name instead of the clip mark line
                 Action(Glyph.COPY, "Copy") {
                     if (msg.fid != null) {
-                        if (msg.fstate == FileState.DONE && msg.fpath != null) {
+                        if (msg.fpath != null && (mine || msg.fstate == FileState.DONE)) {
                             FileClipboard.msg = msg
                             Toast.makeText(context, "File copied. Open any chat and tap Paste.", Toast.LENGTH_LONG).show()
                         } else {
-                            Toast.makeText(context, "Only a file that is on your phone can be copied.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "This file is not on your phone, so it cannot be copied.", Toast.LENGTH_SHORT).show()
                         }
                     } else {
                         clipboard.setText(AnnotatedString(msg.text))
@@ -2948,7 +2948,7 @@ private val guideTopics = listOf(
             "Press and hold a message to select it. The top bar turns into small icons: Reply, Copy, Forward, Edit and Delete, with the six reaction emojis under it. Tap the X or press Back to close.",
             "Reply: tap the reply arrow, or swipe a message to the right. A bar shows the message above the box; type and send. Your message carries a small quote of the original. Both phones need the latest app to see quotes.",
             "React: tap one of the six emojis. Tap the same one again to remove it. Everyone in the chat sees reactions.",
-            "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself cannot be forwarded from here.",
+            "Copy: copies the text. For a file that is on your phone, Copy keeps the whole file: open any chat or group and tap Paste in the bar above the message box to send it there (X forgets it). Forward: pick one or more contacts or groups (there is a search box) and tap Send. Texts go as a copy marked Forwarded with a small arrow. A chat you blocked, or a group where everyone is blocked, is refused with a message. A file can be forwarded once it is on your phone (one you received): it is sent on as a new transfer to each chat you pick, and the phone first checks Wi-Fi, Bluetooth and permissions like when you send a file yourself. A file you sent yourself can be forwarded too, as long as you have not deleted that message.",
             "Edit: change your own text message. It never shows on a file, and never on a message someone else sent. An Edit message bar appears above the box; change the text and tap Save (X cancels). Shows an edited tag. Works for 24 hours.",
             "Delete for everyone: removes your own message for both of you and shows This message was deleted. Works for 24 hours.",
             "Delete for me: removes a message only on your phone.",
