@@ -1378,6 +1378,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     var selected by remember { mutableStateOf<Msg?>(null) }
     var editing by remember { mutableStateOf<Msg?>(null) }
     var replyTo by remember { mutableStateOf<Msg?>(null) }
+    val screenHaptic = LocalHapticFeedback.current
     var forwarding by remember { mutableStateOf<Msg?>(null) }
     val toastContext = LocalContext.current
     val withWifiPermission = rememberNearbyWifiPermission()
@@ -1450,7 +1451,10 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             if (showOptions) ChatOptionsDialog(repo, contactId, contact?.name ?: "Chat") { showOptions = false }
             ChatMenu(
                 muted = mutedSet.contains(contactId),
-                onMute = { repo.toggleMute(contactId) },
+                onMute = {
+                    buzz(screenHaptic)
+                    repo.toggleMute(contactId)
+                },
                 items = listOf(
                     "Favorite and lists" to { showOptions = true },
                     (if (isBlocked) "Unblock" else "Block") to { if (isBlocked) repo.unblock(contactId) else confirmRemove = true },
@@ -1647,6 +1651,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     var selected by remember { mutableStateOf<Msg?>(null) }
     var editing by remember { mutableStateOf<Msg?>(null) }
     var replyTo by remember { mutableStateOf<Msg?>(null) }
+    val screenHaptic = LocalHapticFeedback.current
     var forwarding by remember { mutableStateOf<Msg?>(null) }
     val toastContext = LocalContext.current
     val withWifiPermission = rememberNearbyWifiPermission()
@@ -1724,7 +1729,10 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
             if (showOptions) ChatOptionsDialog(repo, chatId, group?.name ?: "Group") { showOptions = false }
             ChatMenu(
                 muted = mutedSet.contains(chatId),
-                onMute = { repo.toggleMute(chatId) },
+                onMute = {
+                    buzz(screenHaptic)
+                    repo.toggleMute(chatId)
+                },
                 items = listOf(
                     "Favorite and lists" to { showOptions = true },
                     "Members" to { showMembers = true },
@@ -2205,6 +2213,7 @@ private fun ChatOptionsDialog(repo: Repository, chatId: String, title: String, o
     val muted by repo.muted.collectAsState()
     val pinnedChats by repo.pinned.collectAsState()
     val pinContext = LocalContext.current
+    val pinHaptic = LocalHapticFeedback.current
     var newList by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2222,7 +2231,10 @@ private fun ChatOptionsDialog(repo: Repository, chatId: String, title: String, o
                     repo.togglePin(chatId)?.let { Toast.makeText(pinContext, it, Toast.LENGTH_SHORT).show() }
                 }
                 option("Favorite", chatId in favorites) { repo.toggleFavorite(chatId) }
-                option("Mute notifications", chatId in muted) { repo.toggleMute(chatId) }
+                option("Mute notifications", chatId in muted) {
+                    buzz(pinHaptic)
+                    repo.toggleMute(chatId)
+                }
                 if (lists.isNotEmpty()) {
                     Text("Lists", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
                     lists.forEach { l -> option(l.name, chatId in l.ids) { repo.toggleInList(l.name, chatId) } }
