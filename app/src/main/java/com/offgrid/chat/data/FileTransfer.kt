@@ -84,7 +84,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         }
     }
 
-    private val generation = HashMap<String, Int>()
+    private val generation = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     private val lastPercent = HashMap<String, Int>()
 
@@ -257,10 +257,13 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 java.io.FileOutputStream(part, true).use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
+                        // a newer attempt owns the part file now: this old reader must not write to it any more
+                        if (generation[fileId] != gen) break
                         val n = input.read(buf)
                         if (n < 0) break
+                        if (generation[fileId] != gen) break
                         out.write(buf, 0, n)
-                        have += n
+                        have = part.length()
                         val percent = if (expected > 0) (have * 100 / expected).toInt().coerceIn(0, 99) else 0
                         main.post { if (generation[fileId] == gen) alive(fileId, percent) }
                     }
