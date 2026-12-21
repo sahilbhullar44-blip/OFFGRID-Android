@@ -869,8 +869,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         var round = 0
         repeatWhile(RESEND_MS, keepMs, { findFile(fidHex)?.fstate == FileState.WAITING }) {
             round++
-            if (round % 5 == 1) FileLog.add("offer", fidHex, "offer round $round: ${router.peerCount()} phone(s) connected over Bluetooth LE right now")
-            sendEphemeralTo(contact, offer)
+            val near = _nearby.value.any { it.idHex == contact.idHex }
+            if (round % 10 == 1) FileLog.add("offer", fidHex, "offer round $round: contact nearby=$near, ${router.peerCount()} phone(s) connected over Bluetooth LE")
+            if (near) sendEphemeralTo(contact, offer)
         }
         handler.postDelayed({
             if (findFile(fidHex)?.fstate == FileState.WAITING) {
@@ -978,12 +979,16 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 if (gf.status[id] == "accepted" && now - (gf.lastSeen[id] ?: 0L) > ACCEPT_STALE_MS) gf.status[id] = "pending"
             }
             val pendingNow = members.filter { gf.status[it.idHex] == "pending" }
+            // Offers go only to members whose phone is connected right now. Sending one for every absent member too
+            // would flood the Bluetooth link and the receiver's rate limit would drop the one that matters.
+            val nearbyIds = _nearby.value.map { it.idHex }.toSet()
+            val reachable = pendingNow.filter { it.idHex in nearbyIds }
             round++
-            if (round == 1 || round % 5 == 0) {
-                FileLog.add("offer", fidHex, "offer round $round: ${pendingNow.size} member(s) pending, ${router.peerCount()} phone(s) connected over Bluetooth LE right now" +
-                    if (router.peerCount() == 0) " (nobody to send to, the offer waits)" else "")
+            if (round == 1 || round % 10 == 0) {
+                FileLog.add("offer", fidHex, "offer round $round: ${pendingNow.size} member(s) pending, ${reachable.size} of them nearby, ${router.peerCount()} phone(s) connected over Bluetooth LE" +
+                    if (reachable.isEmpty()) " (nobody to send to now, the offer waits)" else "")
             }
-            pendingNow.forEach { sendEphemeralToMember(it, offer) }
+            reachable.forEach { sendEphemeralToMember(it, offer) }
             syncGroupAdvertising(fidHex, gf)
         }
         tick()
