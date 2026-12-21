@@ -322,14 +322,27 @@ class RouterTest {
     }
 
     @Test
-    fun fullStoreDropsOthersBeforeOurOwnPendingMessages() {
+    fun fullStoreDropsOnlyTheOldestAndFavoursNobody() {
         val store = ForwardStore({ now }, maxEntries = 3)
-        store.ownId = me
+        val first = packet(PacketType.DM, 5, bob, alice)
+        store.put(first)
         val mine = packet(PacketType.DM, 5, me, alice)
         store.put(mine)
-        repeat(5) { store.put(packet(PacketType.DM, 5, bob, alice)) }
+        repeat(3) { store.put(packet(PacketType.DM, 5, bob, alice)) }
         assertEquals(3, store.snapshot().size)
-        assertTrue(store.contains(mine.idHex))
+        assertFalse(store.contains(first.idHex))
+        assertFalse(store.contains(mine.idHex))
+    }
+
+    @Test
+    fun storeKeepsMessagesForThreeDays() {
+        val store = ForwardStore({ now })
+        val dm = packet(PacketType.DM, 5, bob, alice)
+        store.put(dm)
+        now += 2L * 24 * 60 * 60 * 1000
+        assertTrue(store.contains(dm.idHex))
+        now += 2L * 24 * 60 * 60 * 1000
+        assertEquals(0, store.snapshot().size)
     }
 
     @Test

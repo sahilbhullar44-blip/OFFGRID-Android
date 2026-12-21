@@ -58,10 +58,6 @@ class Router(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?): Boolean =
             size > MAX_SEEN
     }
-    init {
-        store.ownId = myId
-    }
-
     private val buckets = HashMap<String, Bucket>()
     private val counts = LinkedHashMap<String, Int>()
     private var lastSummary = 0L
