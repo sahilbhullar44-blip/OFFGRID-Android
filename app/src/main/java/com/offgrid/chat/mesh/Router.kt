@@ -58,6 +58,10 @@ class Router(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?): Boolean =
             size > MAX_SEEN
     }
+    init {
+        store.ownId = myId
+    }
+
     private val buckets = HashMap<String, Bucket>()
     private val counts = LinkedHashMap<String, Int>()
     private var lastSummary = 0L
@@ -209,7 +213,9 @@ class Router(
             }
             .filter {
                 val last = syncSent[peer + "|" + it.packet.idHex]
-                val recent = last != null && now - last < SYNC_RESEND_MS
+                // our own undelivered messages are retried every minute, other people's every few minutes
+                val wait = if (it.packet.sender.contentEquals(myId)) SYNC_RESEND_OWN_MS else SYNC_RESEND_MS
+                val recent = last != null && now - last < wait
                 if (recent) skipped++
                 !recent
             }
@@ -292,6 +298,7 @@ class Router(
         const val MAX_HELLO_IDS = 40
         const val MAX_SYNC_SEND = 25
         const val SYNC_RESEND_MS = 5 * 60_000L
+        const val SYNC_RESEND_OWN_MS = 60_000L
         const val SYNC_SPACING_MS = 60L
         const val ACK_RESEND_MS = 30_000L
         const val SUMMARY_MS = 10_000L

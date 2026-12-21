@@ -11,7 +11,14 @@ class ForwardStore(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val ttlMs: Long = 24L * 60 * 60 * 1000,
     private val maxEntries: Int = 500,
+    private val ownTtlMs: Long = 3L * 24 * 60 * 60 * 1000,
 ) {
+    /** Messages sent by this phone are kept longer and are the last to be dropped when the store is full. */
+    @Volatile
+    var ownId: ByteArray? = null
+
+    private fun isOwn(p: Packet): Boolean = ownId?.let { p.sender.contentEquals(it) } == true
+
     private val map = LinkedHashMap<String, StoredPacket>()
 
     /** Called (outside the lock) after the contents changed, e.g. to persist them. */
@@ -26,9 +33,21 @@ class ForwardStore(
             } else {
                 map[packet.idHex] = StoredPacket(packet, clock())
                 while (map.size > maxEntries) {
-                    val it = map.entries.iterator()
-                    it.next()
-                    it.remove()
+                    // drop the oldest message of someone else first; our own pending messages stay
+                    val others = map.entries.iterator()
+                    var removed = false
+                    while (others.hasNext()) {
+                        if (!isOwn(others.next().value.packet)) {
+                            others.remove()
+                            removed = true
+                            break
+                        }
+                    }
+                    if (!removed) {
+                        val it = map.entries.iterator()
+                        it.next()
+                        it.remove()
+                    }
                 }
                 true
             }
@@ -59,10 +78,12 @@ class ForwardStore(
     }
 
     private fun purgeLocked() {
-        val cutoff = clock() - ttlMs
+        val now = clock()
         val it = map.entries.iterator()
         while (it.hasNext()) {
-            if (it.next().value.receivedAt < cutoff) it.remove()
+            val e = it.next().value
+            val limit = if (isOwn(e.packet)) ownTtlMs else ttlMs
+            if (e.receivedAt < now - maxOf(limit, ttlMs)) it.remove()
         }
     }
 }

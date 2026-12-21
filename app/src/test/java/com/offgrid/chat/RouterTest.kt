@@ -304,6 +304,35 @@ class RouterTest {
     }
 
     @Test
+    fun ownUndeliveredMessageIsRetriedEveryMinuteUntilConfirmed() {
+        val mine = packet(PacketType.DM, 7, me, alice)
+        router.sendOwn(mine) // nobody around, it is only kept
+        host.peerList.add("p1")
+        router.onReceive("p1", hello(bob).encode())
+        host.flush()
+        assertEquals(1, host.sentTo("p1", PacketType.DM).size)
+        now += 20_000L // too soon
+        router.onReceive("p1", hello(bob).encode())
+        host.flush()
+        assertEquals(1, host.sentTo("p1", PacketType.DM).size)
+        now += 50_000L // a minute has passed and no confirmation came
+        router.onReceive("p1", hello(bob).encode())
+        host.flush()
+        assertEquals(2, host.sentTo("p1", PacketType.DM).size)
+    }
+
+    @Test
+    fun fullStoreDropsOthersBeforeOurOwnPendingMessages() {
+        val store = ForwardStore({ now }, maxEntries = 3)
+        store.ownId = me
+        val mine = packet(PacketType.DM, 5, me, alice)
+        store.put(mine)
+        repeat(5) { store.put(packet(PacketType.DM, 5, bob, alice)) }
+        assertEquals(3, store.snapshot().size)
+        assertTrue(store.contains(mine.idHex))
+    }
+
+    @Test
     fun sendOwnGoesToAllPeersAndIsKept() {
         host.peerList.addAll(listOf("p1", "p2"))
         val mine = packet(PacketType.DM, 7, me, alice)
