@@ -49,6 +49,9 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         fun onMemberActive(fileId: String, memberId: String)
 
         fun onFailed(fileId: String)
+
+        /** True while a phone is actually connected and moving a file: the radio is busy, messages should not compete with it. */
+        fun onBusy(busy: Boolean) {}
     }
 
     private val client: ConnectionsClient get() = Nearby.getConnectionsClient(app)
@@ -65,7 +68,17 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     }
 
     /** The other phone was found: from now on only a long quiet stretch counts as failure. */
+    private fun setBusy(busy: Boolean) {
+        if (busy == this.busy) return
+        this.busy = busy
+        FileLog.add("radio", null, if (busy) "file transfer started: Bluetooth scanning set to gentle so the file gets the radio" else "file transfer over: Bluetooth scanning back to normal")
+        listener.onBusy(busy)
+    }
+
+    private var busy = false
+
     private fun connected(fileId: String) {
+        setBusy(true)
         if (!active.containsKey(fileId)) return
         active.remove(fileId)?.let { main.removeCallbacks(it) }
         arm(fileId)
@@ -113,6 +126,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
             client.stopAllEndpoints()
         } catch (_: Exception) {
         }
+        setBusy(false)
         main.postDelayed({ startNext() }, 400)
     }
 
@@ -414,7 +428,12 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
             override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
                 val member = memberOfEndpoint[endpointId] ?: return
                 FileLog.add("group-send", fileId, "member ${member.take(6)} connection result: ${result.status.statusCode} ${result.status.statusMessage ?: ""}")
-                if (result.status.isSuccess) listener.onMemberActive(fileId, member) else listener.onMemberFailed(fileId, member)
+                if (result.status.isSuccess) {
+                    setBusy(true)
+                    listener.onMemberActive(fileId, member)
+                } else {
+                    listener.onMemberFailed(fileId, member)
+                }
             }
 
             override fun onDisconnected(endpointId: String) {

@@ -81,7 +81,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         get() = _foreground.value
         set(value) {
             _foreground.value = value
-            transport?.setFast(value) // fast Bluetooth discovery only while the app is on screen
+            transport?.setFast(value && !fileBusy) // fast Bluetooth discovery only while the app is on screen
         }
 
     /** Set while a backup is being restored so nothing overwrites the restored files. */
@@ -605,6 +605,11 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 setFileState(fileId, FileState.DONE)
                 outFile(fileId).delete()
             }
+        }
+
+        override fun onBusy(busy: Boolean) {
+            fileBusy = busy
+            transport?.setFast(appInForeground && !busy)
         }
 
         override fun onReceived(fileId: String, encrypted: File) {
@@ -1134,6 +1139,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     /** Decrypts the received file into its final place. Runs on its own thread: big files take a while. */
     fun fileLogText(): String = FileLog.text()
     fun clearFileLog() = FileLog.clear()
+
+    @Volatile private var fileBusy = false
 
     private val decrypting = java.util.Collections.synchronizedSet(HashSet<String>())
 
