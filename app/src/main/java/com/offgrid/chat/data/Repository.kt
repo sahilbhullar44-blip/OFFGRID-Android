@@ -799,6 +799,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val key = groupKey ?: identity.sharedKey(contact!!.pub)
         val base = Packet.aad(fid, identity.id, if (group != null) Hex.decode(group.idHex) else Hex.decode(contactId))
         var total = 0L
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
         try {
             val input = app.contentResolver.openInputStream(uri) ?: return "Could not read that file."
             input.use { src ->
@@ -808,6 +809,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                     while (current != null) {
                         val next = readChunk(src, FILE_CHUNK)
                         out.write(Crypto.seal(key, current, chunkAad(base, index, next == null)))
+                        sha.update(current)
                         total += current.size
                         index++
                         current = next
@@ -829,7 +831,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             return "Could not read that file completely. Try again."
         }
         val plainSize = total
-        FileLog.add("send", fidHex, "prepared: ${if (group != null) "group" else "1:1"}, $plainSize bytes, encrypted $outLen")
+        FileLog.add("send", fidHex, "prepared: ${if (group != null) "group" else "1:1"}, $plainSize bytes, encrypted $outLen, fingerprint ${Hex.encode(sha.digest()).take(12)}")
         makeThumb(fidHex, shownName, uri, null)
         // keep a plain copy of what we sent, so it can be opened, copied and forwarded later
         val keptCopy = try {
@@ -1168,6 +1170,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val target = File(dir, fid + "_" + (m.fname ?: "file"))
         val work = File(dir, fid + ".tmp")
         var total = 0L
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
         var good = false
         try {
             encrypted.inputStream().buffered().use { src ->
@@ -1183,6 +1186,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                             break
                         }
                         out.write(plain)
+                        sha.update(plain)
                         total += plain.size
                         index++
                         current = next
@@ -1201,6 +1205,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             work.delete()
             return false
         }
+        FileLog.add("decrypt", fid, "received file fingerprint ${Hex.encode(sha.digest()).take(12)} (must equal the sender's fingerprint)")
         makeThumb(fid, m.fname ?: "file", null, target)
         handler.post {
             setFileState(fid, FileState.DONE, target.absolutePath)
