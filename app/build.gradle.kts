@@ -14,7 +14,15 @@ android {
         // CI sets GITHUB_RUN_NUMBER, so every GitHub build gets a higher version (0.1.<run>).
         val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionCode = build
-        versionName = "0.1.$build"
+        // Version = 0.1.<build> up to build 100. From build 101: 0.2.0, 0.2.1 ... 0.2.99, then 0.3.0 ... 0.9.99, then 1.0.0.
+        // (patch rolls over after 99; the middle number rolls over after 9 and bumps the first number.)
+        versionName = if (build <= 100) {
+            "0.1.$build"
+        } else {
+            val k = build - 101
+            val minorTotal = k / 100 + 2
+            "${minorTotal / 10}.${minorTotal % 10}.${k % 100}"
+        }
     }
 
     // Fixed debug key so every CI build has the same signature and installs over the previous one.
