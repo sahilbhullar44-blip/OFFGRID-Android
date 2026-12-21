@@ -2772,8 +2772,19 @@ private fun Bubble(
                         TextButton(onClick = { onFile(msg, "accept") }) { Text("Accept") }
                         TextButton(onClick = { onFile(msg, "decline") }) { Text("Decline") }
                     }
-                    FileState.WAITING, FileState.SENDING, FileState.RECEIVING ->
-                        TextButton(onClick = { onFile(msg, "cancel") }) { Text("Cancel") }
+                    FileState.WAITING, FileState.SENDING, FileState.RECEIVING -> {
+                        var askCancel by remember { mutableStateOf(false) }
+                        TextButton(onClick = { askCancel = true }) { Text("Cancel") }
+                        if (askCancel) {
+                            AlertDialog(
+                                onDismissRequest = { askCancel = false },
+                                title = { Text("Cancel this file?") },
+                                text = { Text(if (outgoing) "It will stop for everyone who has not received it yet." else "The part that arrived is removed.") },
+                                confirmButton = { TextButton(onClick = { askCancel = false; onFile(msg, "cancel") }) { Text("Cancel file") } },
+                                dismissButton = { TextButton(onClick = { askCancel = false }) { Text("Keep") } },
+                            )
+                        }
+                    }
                     FileState.DONE -> if (!outgoing || msg.fpath != null) {
                         TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
                         TextButton(onClick = { onFile(msg, "save") }) { Text("Save") }
@@ -3227,7 +3238,7 @@ private val guideTopics = listOf(
             "In any chat tap the paperclip, then pick a photo, video, PDF or any file. There is no size limit.",
             "The first time, allow the nearby permissions. Turn on Wi-Fi and Bluetooth (and Location on older phones). Wi-Fi does not need to be connected to a network. If something is off, the app tells you and opens the right settings page. When you come back, it carries on.",
             "One-to-one chat: the other person sees the file and taps Accept. Group chat: it reaches every member by itself, so they only need to open it. A member whose Wi-Fi, Bluetooth or permissions are off sees an Accept button instead.",
-            "One-to-one: a radar screen shows the progress. It says Connecting while the phones find each other, then the percentage as soon as they are connected. A line under it says which radio is used: Wi-Fi is fast, Bluetooth is slower. Files go through Google Nearby, which picks the radio by itself and prefers Wi-Fi; keep Wi-Fi on and allow Nearby Wi-Fi devices so it can. Tap Hide to keep chatting, it carries on in the background. Cancel stops it on both phones.",
+            "One-to-one: a radar screen shows the progress. It says Connecting while the phones find each other, then the percentage as soon as they are connected. A line under it says which radio is used: Wi-Fi is fast, Bluetooth is slower. Files go through Google Nearby, which picks the radio by itself and prefers Wi-Fi; keep Wi-Fi on and allow Nearby Wi-Fi devices so it can. Tap Hide to keep chatting, it carries on in the background. Cancel (it asks you to confirm, so a stray tap does not stop a big file) stops it on both phones.",
             "In a group there is no popup. The file stays on offer for a day. Members who are near get it now, and the others get it by themselves as soon as their phone comes near yours (keep the app running). The message shows how many have it, such as 2 of 3 received. Each member sees the file once.",
 "Keep the phones close (a few metres) and the app open until it finishes. The file goes straight between the phones over Wi-Fi Direct, encrypted, with no internet. Bluetooth is only used to find each other.",
             "Photos, videos and PDFs show a preview in the chat. Tap a photo to see it full screen in its real shape. The download icon saves the file to Downloads/OFFGRID (or starts the download if it has not arrived). Open shows it in another app. Under a finished file, Open and Save do the same. Other files show only the name.",
