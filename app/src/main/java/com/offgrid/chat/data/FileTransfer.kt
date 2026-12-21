@@ -113,6 +113,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
             client.stopAllEndpoints()
         } catch (_: Exception) {
         }
+        main.postDelayed({ startNext() }, 400)
     }
 
     /** The sender streams the file from byte [offset], so a transfer that broke carries on where it stopped. */
@@ -131,7 +132,38 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
      * Sender: wait for the receiver and send [encrypted]. The receiver first says how many bytes it already has; the
      * file is streamed from there, and the receiver confirms when it holds all of it.
      */
-    fun send(fileId: String, encrypted: File) {
+    fun send(fileId: String, encrypted: File) = startOrQueue(fileId) { doSend(fileId, encrypted) }
+
+    fun receive(fileId: String, myName: String, multi: Boolean, part: File, expected: Long) =
+        startOrQueue(fileId) { doReceive(fileId, myName, multi, part, expected) }
+
+    fun sendMulti(fileId: String, encrypted: File) = startOrQueue(fileId) { doSendMulti(fileId, encrypted) }
+
+    // Nearby Connections handles one transfer at a time per phone cleanly (a second advertise or discover at the same
+    // time fails, and stopping one stops all). So files go one after the other; the next starts when this one ends.
+    private var running: String? = null
+    private val queue = ArrayDeque<Pair<String, () -> Unit>>()
+
+    private fun startOrQueue(fileId: String, block: () -> Unit) {
+        if (running == null || running == fileId) {
+            running = fileId
+            block()
+        } else {
+            queue.removeAll { it.first == fileId }
+            queue.addLast(fileId to block)
+            FileLog.add("queue", fileId, "waiting: ${FileLog.short(running ?: "")} is transferring now (${queue.size} waiting)")
+        }
+    }
+
+    private fun startNext() {
+        running = null
+        val n = queue.removeFirstOrNull() ?: return
+        FileLog.add("queue", n.first, "starting now")
+        running = n.first
+        n.second()
+    }
+
+    private fun doSend(fileId: String, encrypted: File) {
         FileLog.add("send", fileId, "advertising, encrypted size ${encrypted.length()}")
         arm(fileId, SEARCH_MS)
         val total = encrypted.length().coerceAtLeast(1L)
@@ -207,7 +239,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
      * Receiver: find the sender and take the file. Bytes already in [part] are kept, so a broken transfer resumes;
      * [expected] is the full size of the encrypted file. When complete, [part] becomes the encrypted file.
      */
-    fun receive(fileId: String, myName: String, multi: Boolean, part: File, expected: Long) {
+    private fun doReceive(fileId: String, myName: String, multi: Boolean, part: File, expected: Long) {
         FileLog.add("recv", fileId, "looking for sender, have ${if (part.exists()) part.length() else 0} of $expected bytes, group=$multi")
         arm(fileId, SEARCH_MS)
         val gen = (generation[fileId] ?: 0) + 1
@@ -333,7 +365,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
      * one connection each, each from the point that member already has. Members are told apart by the name they
      * connect with, which is their node id. Runs until [stopMulti]; the caller owns the timeout.
      */
-    fun sendMulti(fileId: String, encrypted: File) {
+    private fun doSendMulti(fileId: String, encrypted: File) {
         val memberOfEndpoint = HashMap<String, String>()
         val memberOfPayload = HashMap<Long, String>()
         val done = HashSet<String>()
@@ -400,7 +432,10 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         stopAll()
     }
 
-    fun cancel(fileId: String) = fail(fileId)
+    fun cancel(fileId: String) {
+        queue.removeAll { it.first == fileId }
+        fail(fileId)
+    }
 
     companion object {
         const val SERVICE_ID = "com.offgrid.chat.files"

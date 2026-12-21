@@ -1750,6 +1750,17 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             is Envelope.FileReply -> {
                 val fidHex = Hex.encode(body.fileId)
                 val m = findFile(fidHex)
+                if (m != null && m.outgoing && body.accept && (m.fstate == FileState.FAILED || m.fstate == FileState.DECLINED)) {
+                    // they say yes to a file we cancelled or gave up on: tell them again so they stop waiting
+                    FileLog.add("offer", fidHex, "accept from ${senderHex.take(6)} for a cancelled file, telling them it is cancelled")
+                    val gm = _groups.value.firstOrNull { it.chatId == m.contactId }?.members?.firstOrNull { it.idHex == senderHex }
+                        ?: _contacts.value.firstOrNull { it.idHex == senderHex }?.let { GroupMember(it.idHex, it.pub) }
+                    if (gm != null) {
+                        val no = Envelope.encodeFileReply(body.fileId, false)
+                        handler.post { sendEphemeralToMember(gm, no) }
+                    }
+                    return true
+                }
                 if (m != null && m.outgoing && m.contactId.startsWith(Group.GROUP_PREFIX)) {
                     // a group member answering our offer
                     groupFileMember(fidHex, senderHex, if (body.accept) "accepted" else "declined")

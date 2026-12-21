@@ -3235,6 +3235,7 @@ private val guideTopics = listOf(
             "A file is kept inside the app, both the ones you received and a copy of the ones you send (so you can open, copy or forward them later). Delete for me, Delete for everyone, or deleting the chat or group removes the file and its preview from your phone. This uses storage, so delete big files you no longer need.",
             "You need free space: the sender needs room for a temporary encrypted copy, the receiver for two copies while it unpacks. If there is not enough, the app says so.",
             "If a transfer breaks, nothing is lost: the part that already arrived is kept (for 2 days) and the next try carries on from there, not from zero. On the receiving side tap Download to continue when you are near the sender.",
+            "Files go one after the other: if you send several at once, the next one starts when the one before it ends. Until then it waits. If you cancel a file, anyone still waiting for it is told, so they stop waiting.",
             "Needs Google Play services on both phones. Files go only to your contacts and group members.",
         ),
     ),
