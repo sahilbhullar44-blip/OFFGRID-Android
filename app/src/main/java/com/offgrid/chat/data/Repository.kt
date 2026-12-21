@@ -81,6 +81,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         get() = _foreground.value
         set(value) {
             _foreground.value = value
+            FileLog.add("app", null, if (value) "app opened (on screen)" else "app went to background")
             transport?.setFast(value && !fileBusy) // fast Bluetooth discovery only while the app is on screen
         }
 
@@ -1972,6 +1973,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     override fun onAck(messageId: ByteArray) {
         val acked = Hex.encode(messageId)
         val id = ackMap[acked] ?: acked
+        FileLog.add("msg", acked, "marked delivered (second tick)")
         var changed = false
         _messages.update { map ->
             map.mapValues { (_, list) ->

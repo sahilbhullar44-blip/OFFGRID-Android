@@ -59,6 +59,7 @@ class Router(
             size > MAX_SEEN
     }
     private val buckets = HashMap<String, Bucket>()
+    private val lastDropLog = HashMap<String, Long>()
 
     /** Send a packet to the phones in range right now only: not kept, not resent later. For short-lived signals. */
     @Synchronized
@@ -76,14 +77,26 @@ class Router(
         seen[packet.idHex] = HashSet()
         store.put(packet)
         val data = packet.encode()
+        com.offgrid.chat.data.FileLog.add("msg", packet.idHex, "sent ${packet.type} to ${host.peers().size} phone(s) now, kept to resend when someone comes near (${store.snapshot().size} kept)")
         for (peer in host.peers()) host.sendTo(peer, data)
     }
 
     /** Raw frame from a neighbour. */
     @Synchronized
     fun onReceive(peer: String, raw: ByteArray) {
-        val packet = Packet.decode(raw) ?: return
-        if (!allow(peer, packet.type)) return
+        val packet = Packet.decode(raw)
+        if (packet == null) {
+            com.offgrid.chat.data.FileLog.add("msg", null, "got an unreadable frame (${raw.size} bytes) from ${peer.takeLast(5)}")
+            return
+        }
+        if (!allow(peer, packet.type)) {
+            val now = clock()
+            if (now - (lastDropLog[peer] ?: 0L) > 10_000L) {
+                lastDropLog[peer] = now
+                com.offgrid.chat.data.FileLog.add("msg", packet.idHex, "DROPPED ${packet.type} from ${peer.takeLast(5)}: too many packets too fast (rate limit)")
+            }
+            return
+        }
         if (packet.type == PacketType.HELLO) {
             handleHello(peer, packet)
             return
@@ -96,6 +109,7 @@ class Router(
         val heardFrom = seen[key]
         if (heardFrom != null) {
             heardFrom.add(peer)
+            com.offgrid.chat.data.FileLog.add("msg", key, "duplicate ${packet.type} ignored")
             return
         }
         seen[key] = hashSetOf(peer)
@@ -104,7 +118,9 @@ class Router(
         when (packet.type) {
             PacketType.DM -> {
                 if (forMe) {
-                    if (host.onDirectMessage(packet)) {
+                    val read = host.onDirectMessage(packet)
+                    com.offgrid.chat.data.FileLog.add("msg", key, "received a message for me from ${peer.takeLast(5)}, read=$read, ttl ${packet.ttl}")
+                    if (read) {
                         sendAck(packet)
                     } else {
                         // Could not read it yet (for example the sender is not a contact yet).
@@ -112,6 +128,7 @@ class Router(
                         seen.remove(key)
                     }
                 } else {
+                    com.offgrid.chat.data.FileLog.add("msg", key, "relaying a message for someone else, ttl ${packet.ttl}")
                     relay(packet)
                 }
             }
@@ -122,6 +139,7 @@ class Router(
             PacketType.ACK -> {
                 if (packet.payload.size == Packet.ID_SIZE) {
                     store.remove(Hex.encode(packet.payload))
+                    com.offgrid.chat.data.FileLog.add("msg", Hex.encode(packet.payload), "delivery confirmation (ack) ${if (forMe) "for me" else "relayed"}")
                     if (forMe) host.onAck(packet.payload) else relay(packet)
                 }
             }
@@ -154,6 +172,7 @@ class Router(
     }
 
     private fun handleHello(peer: String, hello: Packet) {
+        com.offgrid.chat.data.FileLog.add("ble", null, "hello from ${peer.takeLast(5)}, they carry ${hello.payload.size / Packet.ID_SIZE} message(s), I carry ${store.snapshot().size}")
         val theirs = HashSet<String>()
         var offset = 0
         while (offset + Packet.ID_SIZE <= hello.payload.size) {

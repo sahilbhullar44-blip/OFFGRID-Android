@@ -157,7 +157,11 @@ class BleTransport(
     private fun startInternal() {
         if (running) return
         val adapter = manager.adapter ?: return
-        if (!adapter.isEnabled) return
+        if (!adapter.isEnabled) {
+            com.offgrid.chat.data.FileLog.add("ble", null, "Bluetooth is off, cannot start")
+            return
+        }
+        com.offgrid.chat.data.FileLog.add("ble", null, "Bluetooth mesh starting (scan + advertise + server)")
         running = true
         handler.removeCallbacks(watchdog)
         handler.postDelayed(watchdog, WATCHDOG_MS)
@@ -166,6 +170,7 @@ class BleTransport(
             startScan(adapter)
         } catch (e: Exception) {
             Log.e(TAG, "failed to start Bluetooth", e)
+            com.offgrid.chat.data.FileLog.add("ble", null, "FAILED to start Bluetooth mesh: $e")
             running = false
         }
     }
@@ -380,6 +385,7 @@ class BleTransport(
             val link = links[address]
             if (connecting.containsKey(address) || (link != null && !link.up && !link.serverSide)) {
                 Log.w(TAG, "connect timeout for $address")
+                com.offgrid.chat.data.FileLog.add("ble", null, "connect to ${address.takeLast(5)} timed out after ${CONNECT_TIMEOUT_MS / 1000}s, giving up this try")
                 if (link != null) closeLink(link) else {
                     try {
                         connecting[address]?.close()
@@ -534,6 +540,7 @@ class BleTransport(
     }
 
     private fun closeLink(link: Link) {
+        com.offgrid.chat.data.FileLog.add("ble", null, "closing link ${link.address.takeLast(5)} (up=${link.up}, queued=${link.queue.size}, failures=${link.failures}, silent ${(System.currentTimeMillis() - link.lastRx) / 1000}s)")
         try {
             if (link.serverSide) {
                 link.device?.let { gattServer?.cancelConnection(it) }
@@ -596,6 +603,9 @@ class BleTransport(
             armTimeout(link)
         } else {
             link.failures++
+            if (link.failures == 1 || link.failures % 10 == 0) {
+                com.offgrid.chat.data.FileLog.add("ble", null, "write to ${link.address.takeLast(5)} failed (try ${link.failures}, ${link.queue.size} chunk(s) waiting)")
+            }
             if (link.failures > 40) {
                 closeLink(link)
             } else {

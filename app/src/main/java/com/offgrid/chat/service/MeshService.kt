@@ -45,6 +45,7 @@ class MeshService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        com.offgrid.chat.data.FileLog.add("app", null, "background service created")
         repo = (application as OffgridApp).repo
         try {
             ServiceCompat.startForeground(
@@ -76,11 +77,13 @@ class MeshService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        com.offgrid.chat.data.FileLog.add("app", null, "background service (re)started")
         transport?.start()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        com.offgrid.chat.data.FileLog.add("app", null, "background service stopped")
         try {
             unregisterReceiver(bluetoothReceiver)
         } catch (_: IllegalArgumentException) {
