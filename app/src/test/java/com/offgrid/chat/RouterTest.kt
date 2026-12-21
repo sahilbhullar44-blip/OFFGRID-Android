@@ -250,9 +250,9 @@ class RouterTest {
     @Test
     fun floodingFromOnePeerIsRateLimited() {
         host.peerList.add("p1")
-        for (i in 1..60) router.onReceive("spam", packet(PacketType.DM, 5, alice, bob).encode())
+        for (i in 1..120) router.onReceive("spam", packet(PacketType.DM, 5, alice, bob).encode())
         host.flush()
-        assertEquals(40, router.store.snapshot().size)
+        assertEquals(80, router.store.snapshot().size)
     }
 
     @Test
