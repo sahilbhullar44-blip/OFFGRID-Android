@@ -56,6 +56,7 @@ object FileState {
     const val DONE = "done"
     const val FAILED = "failed"
     const val DECLINED = "declined"
+    const val CANCELLED = "cancelled" // incoming, the sender cancelled it
 
     fun inFlight(s: String?) = s == WAITING || s == SENDING || s == RECEIVING
 }

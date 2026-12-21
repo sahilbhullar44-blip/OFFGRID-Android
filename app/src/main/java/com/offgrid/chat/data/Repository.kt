@@ -864,7 +864,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val offer = Envelope.encodeFileOffer(Hex.decode(fidHex), m.fsize, m.fname ?: "file")
         FileLog.add("offer", fidHex, "offering to ${m.contactId.take(6)} for ${keepMs / 60000} min, re-sent every few seconds while they are near")
         handler.post { sendEphemeralTo(contact, offer) }
-        repeatWhile(RESEND_MS, keepMs, { findFile(fidHex)?.fstate == FileState.WAITING }) { sendEphemeralTo(contact, offer) }
+        var round = 0
+        repeatWhile(RESEND_MS, keepMs, { findFile(fidHex)?.fstate == FileState.WAITING }) {
+            round++
+            if (round % 5 == 1) FileLog.add("offer", fidHex, "offer round $round: ${router.peerCount()} phone(s) connected over Bluetooth LE right now")
+            sendEphemeralTo(contact, offer)
+        }
         handler.postDelayed({
             if (findFile(fidHex)?.fstate == FileState.WAITING) {
                 setFileState(fidHex, FileState.FAILED)
@@ -963,13 +968,20 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         groupFileInfo(fidHex, gf)
         val gid = Hex.decode(group.idHex)
         val offer = Envelope.encodeGroupFileOffer(gid, fid, size, key, name)
+        var round = 0
         fun tick() {
             val now = System.currentTimeMillis()
             // said yes but never connected (walked away): back to waiting, offered again when near
             gf.status.keys.toList().forEach { id ->
                 if (gf.status[id] == "accepted" && now - (gf.lastSeen[id] ?: 0L) > ACCEPT_STALE_MS) gf.status[id] = "pending"
             }
-            members.filter { gf.status[it.idHex] == "pending" }.forEach { sendEphemeralToMember(it, offer) }
+            val pendingNow = members.filter { gf.status[it.idHex] == "pending" }
+            round++
+            if (round == 1 || round % 5 == 0) {
+                FileLog.add("offer", fidHex, "offer round $round: ${pendingNow.size} member(s) pending, ${router.peerCount()} phone(s) connected over Bluetooth LE right now" +
+                    if (router.peerCount() == 0) " (nobody to send to, the offer waits)" else "")
+            }
+            pendingNow.forEach { sendEphemeralToMember(it, offer) }
             syncGroupAdvertising(fidHex, gf)
         }
         tick()
@@ -1769,7 +1781,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 if (m != null && !m.outgoing && m.fkey != null && m.senderId == senderHex && !body.accept &&
                     (m.fstate == FileState.OFFER || m.fstate == FileState.RECEIVING)
                 ) {
-                    setFileState(fidHex, FileState.FAILED)
+                    FileLog.add("cancel", fidHex, "the sender cancelled this file")
+                    setFileState(fidHex, FileState.CANCELLED)
                     partFile(fidHex).delete()
                     clearProgress(fidHex)
                     mainHandler.post { fileTransfer.cancel(fidHex) }
@@ -1779,7 +1792,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                     (m.fstate == FileState.OFFER || m.fstate == FileState.RECEIVING)
                 ) {
                     // the sender cancelled
-                    setFileState(fidHex, FileState.FAILED)
+                    FileLog.add("cancel", fidHex, "the sender cancelled this file")
+                    setFileState(fidHex, FileState.CANCELLED)
                     partFile(fidHex).delete()
                     clearProgress(fidHex)
                     mainHandler.post { fileTransfer.cancel(fidHex) }

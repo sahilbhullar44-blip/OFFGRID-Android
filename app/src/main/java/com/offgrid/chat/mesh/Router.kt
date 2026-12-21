@@ -62,6 +62,8 @@ class Router(
 
     /** Send a packet to the phones in range right now only: not kept, not resent later. For short-lived signals. */
     @Synchronized
+    fun peerCount(): Int = host.peers().size
+
     fun sendEphemeral(packet: Packet) {
         seen[packet.idHex] = HashSet()
         val data = packet.encode()

@@ -2758,6 +2758,7 @@ private fun Bubble(
                 FileState.RECEIVING -> "Receiving" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
                 FileState.DONE -> if (outgoing) (detail ?: "Sent") else "Received"
                 FileState.DECLINED -> if (outgoing) "Declined" else "Not downloaded"
+                FileState.CANCELLED -> "Cancelled by the sender"
                 else -> if (outgoing) "Cancelled" else "Not downloaded"
             }
             Text(
@@ -2789,6 +2790,7 @@ private fun Bubble(
                         TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
                         TextButton(onClick = { onFile(msg, "save") }) { Text("Save") }
                     }
+                    FileState.CANCELLED -> Unit
                     else -> if (!outgoing) TextButton(onClick = { onFile(msg, "accept") }) { Text("Download") }
                 }
             }
