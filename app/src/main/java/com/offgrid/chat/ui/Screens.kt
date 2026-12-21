@@ -3168,7 +3168,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "File transfer log",
         listOf(
-            "If a file does not go through, open Settings, then File transfer log. It lists every step of file sharing, one line each, for chats and groups: offer, accept, connecting, which radio was used, how many bytes arrived, resume, decrypt and the exact error.",
+            "If a file does not go through, open Settings, then File transfer log. It also notes when the Bluetooth link to another phone goes up or down. It lists every step of file sharing, one line each, for chats and groups: offer, accept, connecting, which radio was used, how many bytes arrived, resume, decrypt and the exact error.",
             "Tap Copy all and paste it to whoever is helping you. It holds only short file ids, sizes, states and errors, never file contents, names or keys, and it stays on your phone.",
             "Refresh shows the newest lines. Clear empties it. It keeps the latest part only, so it never grows large.",
         ),
@@ -3378,7 +3378,7 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () 
         SettingRow("Blocked people", "See who you blocked, and unblock them.", onBlocked)
         SettingRow("Back up identity", "Save your key, name, contacts and groups behind a passphrase.", onBackup)
         SettingRow("Restore backup", "Bring your identity back after a reinstall or on a new phone.") { confirmRestore = true }
-        SettingRow("File transfer log", "Every step of file sharing, 1:1 and groups. Copy it to find out why a file failed.", onFileLog)
+        SettingRow("File transfer log", "Every step of file sharing and the Bluetooth link between phones. Copy it to find out why something failed.", onFileLog)
         SettingRow("Support (Instagram)", "Opens the support page. Needs internet.") {
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))

@@ -249,6 +249,7 @@ class BleTransport(
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
             Log.w(TAG, "advertise failed: $errorCode")
+            com.offgrid.chat.data.FileLog.add("ble", null, "ADVERTISE FAILED, code $errorCode (1 too large, 2 too many advertisers, 3 already started, 4 internal, 5 not supported)")
         }
     }
 
@@ -343,6 +344,7 @@ class BleTransport(
 
         override fun onScanFailed(errorCode: Int) {
             Log.w(TAG, "scan failed: $errorCode")
+            com.offgrid.chat.data.FileLog.add("ble", null, "SCAN FAILED, code $errorCode (1 already started, 2 app registration failed, 3 internal, 4 not supported, 5 out of hardware resources, 6 scanning too frequently)")
         }
     }
 
@@ -526,7 +528,9 @@ class BleTransport(
     }
 
     private fun updatePeers() {
-        upPeers = links.values.filter { it.up }.map { it.address }.toSet()
+        val now = links.values.filter { it.up }.map { it.address }.toSet()
+        if (now.size != upPeers.size) com.offgrid.chat.data.FileLog.add("ble", null, "phones connected over Bluetooth LE: ${upPeers.size} -> ${now.size}")
+        upPeers = now
     }
 
     private fun closeLink(link: Link) {
