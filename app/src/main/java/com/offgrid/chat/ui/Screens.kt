@@ -3160,16 +3160,16 @@ private val guideTopics = listOf(
         "Settings and screens",
         listOf(
             "The bottom bar has three icons: Chats (speech bubble), Me (profile) and Settings (gear).",
-            "Settings holds: Vibration feedback, How to use, Blocked people, Back up identity, Restore backup, File transfer log and Support. Each one opens as its own screen. Blocked people shows the whole list there, with Unblock next to each name.",
+            "Settings holds: Vibration feedback, How to use, Blocked people, Back up identity, Restore backup, Logs and Support. Each one opens as its own screen. Blocked people shows the whole list there, with Unblock next to each name.",
             "Me shows your name, QR code, Scan a contact, Copy my code, Send SOS and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
         ),
     ),
     GuideTopic(
-        "File transfer log",
+        "Logs",
         listOf(
-            "If a file does not go through, open Settings, then File transfer log. It also notes when the Bluetooth link to another phone goes up or down. It lists every step of file sharing, one line each, for chats and groups: offer, accept, connecting, which radio was used, how many bytes arrived, resume, decrypt and the exact error.",
-            "Tap Copy all and paste it to whoever is helping you. It holds only short file ids, sizes, states and errors, never file contents, names or keys, and it stays on your phone.",
+            "If a message or a file does not go through, open Settings, then Logs. It lists every step, one line each: messages sent, received, delivered (second tick), dropped or resent, the Bluetooth link going up or down, and for files: offer, accept, connecting, which radio was used, how many bytes arrived, resume, decrypt and the exact error.",
+            "Tap Copy all and paste it to whoever is helping you. It holds only short ids, sizes, states and errors, never message text, file contents, names or keys, and it stays on your phone.",
             "Refresh shows the newest lines. Clear empties it. It keeps the latest part only, so it never grows large.",
         ),
     ),
@@ -3378,7 +3378,7 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () 
         SettingRow("Blocked people", "See who you blocked, and unblock them.", onBlocked)
         SettingRow("Back up identity", "Save your key, name, contacts and groups behind a passphrase.", onBackup)
         SettingRow("Restore backup", "Bring your identity back after a reinstall or on a new phone.") { confirmRestore = true }
-        SettingRow("File transfer log", "Every step of file sharing and the Bluetooth link between phones. Copy it to find out why something failed.", onFileLog)
+        SettingRow("Logs", "Every step of messages, files and the Bluetooth link between phones. Copy it to find out why something failed.", onFileLog)
         SettingRow("Support (Instagram)", "Opens the support page. Needs internet.") {
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/sahilbhullar54")))
@@ -3452,7 +3452,7 @@ private fun FileLogView(repo: Repository, onBack: () -> Unit) {
     var text by remember { mutableStateOf(repo.fileLogText()) }
     var confirmClear by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        SubHeader("File transfer log") { onBack() }
+        SubHeader("Logs") { onBack() }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { text = repo.fileLogText() }) { Text("Refresh") }
             TextButton(onClick = {
@@ -3462,7 +3462,7 @@ private fun FileLogView(repo: Repository, onBack: () -> Unit) {
             TextButton(onClick = { confirmClear = true }) { Text("Clear") }
         }
         Text(
-            "Holds only short file ids, sizes, states and errors. No file contents, names or keys. It stays on this phone.",
+            "Holds only short ids, sizes, states and errors. No message text, file contents, names or keys. It stays on this phone.",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp),
         )
         Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
