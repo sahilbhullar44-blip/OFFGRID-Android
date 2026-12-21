@@ -234,6 +234,75 @@ class RouterTest {
         assertEquals(1, host.sentTo("p1", PacketType.ACK).size)
     }
 
+    private fun hello(from: ByteArray, ids: List<ByteArray> = emptyList()): Packet {
+        val payload = ByteArray(ids.size * Packet.ID_SIZE)
+        ids.forEachIndexed { i, id -> System.arraycopy(id, 0, payload, i * Packet.ID_SIZE, Packet.ID_SIZE) }
+        return packet(PacketType.HELLO, 1, from, Packet.ZERO_ID, payload)
+    }
+
+    @Test
+    fun syncDoesNotSendBackWhatThePeerGaveUs() {
+        host.peerList.addAll(listOf("p1", "p2"))
+        val dm = packet(PacketType.DM, 5, alice, bob)
+        router.onReceive("p1", dm.encode())
+        host.flush()
+        host.sent.clear()
+        // p1 says hello with an empty list: it still must not get its own packet back
+        router.onReceive("p1", hello(alice).encode())
+        host.flush()
+        assertTrue(host.sentTo("p1", PacketType.DM).isEmpty())
+        // p2 has nothing yet, so it gets the pending message
+        router.onReceive("p2", hello(bob).encode())
+        host.flush()
+        assertEquals(1, host.sentTo("p2", PacketType.DM).size)
+    }
+
+    @Test
+    fun syncSkipsWhatThePeerListsInItsHello() {
+        host.peerList.add("p1")
+        val dm = packet(PacketType.DM, 5, alice, bob)
+        router.store.put(dm)
+        router.onReceive("p1", hello(bob, listOf(dm.id)).encode())
+        host.flush()
+        assertTrue(host.sentTo("p1", PacketType.DM).isEmpty())
+    }
+
+    @Test
+    fun deliveryConfirmationsArePassedOnButNotKept() {
+        host.peerList.addAll(listOf("p1", "p2"))
+        val ack = packet(PacketType.ACK, 5, bob, alice, newId())
+        router.onReceive("p1", ack.encode())
+        host.flush()
+        assertEquals(1, host.sentTo("p2", PacketType.ACK).size)
+        assertFalse(router.store.contains(ack.idHex))
+        assertFalse(router.store.contains(Hex.encode(ack.payload)))
+    }
+
+    @Test
+    fun ackWeSendIsNotKept() {
+        host.peerList.add("p1")
+        router.onReceive("p1", packet(PacketType.DM, 7, alice, me).encode())
+        assertEquals(1, host.sentTo("p1", PacketType.ACK).size)
+        assertTrue(router.store.snapshot().isEmpty())
+    }
+
+    @Test
+    fun sameMessageForUsAgainIsConfirmedAgain() {
+        host.peerList.add("p1")
+        val dm = packet(PacketType.DM, 7, alice, me)
+        router.onReceive("p1", dm.encode())
+        assertEquals(1, host.sentTo("p1", PacketType.ACK).size)
+        // the ACK got lost, the sender tries again a bit later
+        now += 40_000L
+        router.onReceive("p1", dm.encode())
+        assertEquals(2, host.sentTo("p1", PacketType.ACK).size)
+        // but not shown to the user twice
+        assertEquals(1, host.delivered.size)
+        // and not again right away
+        router.onReceive("p1", dm.encode())
+        assertEquals(2, host.sentTo("p1", PacketType.ACK).size)
+    }
+
     @Test
     fun sendOwnGoesToAllPeersAndIsKept() {
         host.peerList.addAll(listOf("p1", "p2"))

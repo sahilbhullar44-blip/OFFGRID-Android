@@ -59,6 +59,8 @@ class Router(
             size > MAX_SEEN
     }
     private val buckets = HashMap<String, Bucket>()
+    private val counts = LinkedHashMap<String, Int>()
+    private var lastSummary = 0L
     private val lastDropLog = HashMap<String, Long>()
     private val syncSent = object : LinkedHashMap<String, Long>(256, 0.75f, false) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > MAX_SEEN
@@ -109,10 +111,16 @@ class Router(
             return
         }
         val key = packet.idHex
-        val heardFrom = seen[key]
+        var heardFrom = seen[key]
+        if (heardFrom == null && store.contains(key)) {
+            // Kept from before an app restart: we already have it, so it is not new.
+            heardFrom = HashSet()
+            seen[key] = heardFrom
+        }
         if (heardFrom != null) {
             heardFrom.add(peer)
-            com.offgrid.chat.data.FileLog.add("msg", key, "duplicate ${packet.type} ignored")
+            count("duplicates ignored")
+            if (packet.type == PacketType.DM && packet.recipient.contentEquals(myId)) reAck(peer, packet)
             return
         }
         seen[key] = hashSetOf(peer)
@@ -131,7 +139,7 @@ class Router(
                         seen.remove(key)
                     }
                 } else {
-                    com.offgrid.chat.data.FileLog.add("msg", key, "relaying a message for someone else, ttl ${packet.ttl}")
+                    count("messages relayed for others")
                     relay(packet)
                 }
             }
@@ -142,8 +150,13 @@ class Router(
             PacketType.ACK -> {
                 if (packet.payload.size == Packet.ID_SIZE) {
                     store.remove(Hex.encode(packet.payload))
-                    com.offgrid.chat.data.FileLog.add("msg", Hex.encode(packet.payload), "delivery confirmation (ack) ${if (forMe) "for me" else "relayed"}")
-                    if (forMe) host.onAck(packet.payload) else relay(packet)
+                    if (forMe) {
+                        com.offgrid.chat.data.FileLog.add("msg", Hex.encode(packet.payload), "delivery confirmation (ack) for me")
+                        host.onAck(packet.payload)
+                    } else {
+                        count("acks passed on")
+                        relay(packet)
+                    }
                 }
             }
             PacketType.HELLO, PacketType.INTRO -> Unit
@@ -182,21 +195,30 @@ class Router(
             theirs.add(Hex.encode(hello.payload.copyOfRange(offset, offset + Packet.ID_SIZE)))
             offset += Packet.ID_SIZE
         }
-        // A hello only lists the newest few messages, so older ones always look "missing". Do not send the same
-        // packet to the same phone again for a while, or every hello re-floods the link with duplicates.
+        // A hello only lists the newest few messages, so older ones always look "missing". What that phone listed,
+        // or gave us itself, it already has: never send it back. Anything else is sent at most once per few minutes.
+        theirs.forEach { seen[it]?.add(peer) }
         val now = clock()
         var skipped = 0
-        val missing = store.snapshot()
-            .filter { it.packet.idHex !in theirs }
+        var theyHave = 0
+        val candidates = store.snapshot()
+            .filter {
+                val has = it.packet.idHex in theirs || seen[it.packet.idHex]?.contains(peer) == true
+                if (has) theyHave++
+                !has
+            }
             .filter {
                 val last = syncSent[peer + "|" + it.packet.idHex]
                 val recent = last != null && now - last < SYNC_RESEND_MS
                 if (recent) skipped++
                 !recent
             }
+        // newest pending messages first in line, SOS always on top
+        val missing = (candidates.filter { it.packet.type != PacketType.SOS } + candidates.filter { it.packet.type == PacketType.SOS })
             .takeLast(MAX_SYNC_SEND)
+            .sortedByDescending { it.packet.type == PacketType.SOS }
         missing.forEach { syncSent[peer + "|" + it.packet.idHex] = now }
-        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${missing.size}, skipped $skipped sent recently")
+        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${missing.size}, they already have $theyHave, skipped $skipped sent recently")
         missing.forEachIndexed { i, stored ->
             host.postDelayed(i * SYNC_SPACING_MS) { host.sendTo(peer, stored.packet.encode()) }
         }
@@ -205,7 +227,8 @@ class Router(
     private fun relay(packet: Packet) {
         if (packet.ttl <= 1) return
         val next = packet.withTtl(packet.ttl - 1)
-        store.put(next)
+        // Delivery confirmations are passed on once, not kept: a kept ACK only clutters every later sync.
+        if (packet.type != PacketType.ACK) store.put(next)
         val delay = JITTER_MIN_MS + random.nextInt(JITTER_RANGE_MS)
         host.postDelayed(delay.toLong()) { forward(next) }
     }
@@ -224,9 +247,33 @@ class Router(
             PacketType.ACK, ACK_TTL, randomId(), myId, original.sender, clock(), original.id,
         )
         seen[ack.idHex] = HashSet()
-        store.put(ack)
         val data = ack.encode()
         for (peer in host.peers()) host.sendTo(peer, data)
+    }
+
+    /** The same message reached us again: its ACK may have been lost on the way, so confirm again to that phone. */
+    private fun reAck(peer: String, original: Packet) {
+        val now = clock()
+        val k = "ack|$peer|${original.idHex}"
+        val last = syncSent[k]
+        if (last != null && now - last < ACK_RESEND_MS) return
+        syncSent[k] = now
+        val ack = Packet(PacketType.ACK, ACK_TTL, randomId(), myId, original.sender, now, original.id)
+        seen[ack.idHex] = HashSet()
+        host.sendTo(peer, ack.encode())
+    }
+
+    /** Busy traffic is logged as a short summary every few seconds instead of one line per packet. */
+    private fun count(what: String) {
+        val now = clock()
+        if (lastSummary == 0L) lastSummary = now
+        counts[what] = (counts[what] ?: 0) + 1
+        if (now - lastSummary >= SUMMARY_MS) {
+            com.offgrid.chat.data.FileLog.add("msg", null, "last ${(now - lastSummary) / 1000}s: " +
+                counts.entries.joinToString(", ") { "${it.value} ${it.key}" })
+            counts.clear()
+            lastSummary = now
+        }
     }
 
     private fun allow(peer: String, type: PacketType): Boolean {
@@ -246,6 +293,8 @@ class Router(
         const val MAX_SYNC_SEND = 25
         const val SYNC_RESEND_MS = 5 * 60_000L
         const val SYNC_SPACING_MS = 60L
+        const val ACK_RESEND_MS = 30_000L
+        const val SUMMARY_MS = 10_000L
         const val JITTER_MIN_MS = 20
         const val JITTER_RANGE_MS = 130
         const val ACK_TTL = 7

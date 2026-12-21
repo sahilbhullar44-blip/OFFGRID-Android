@@ -3153,6 +3153,7 @@ private val guideTopics = listOf(
             "After that it keeps relaying in the background, even when you close the app or remove it from recents. You do not need to be a contact or be paired with anyone.",
             "It stops if you force stop the app, switch Bluetooth off, or the phone restarts and blocks auto start. Then just open the app once again.",
             "A phone that never opened OFFGRID cannot relay, even if its Bluetooth is on.",
+            "A relaying phone keeps only messages that are still waiting for delivery, and hands them to each new phone it meets. It never sends a phone the messages that phone already has, and once the receiver confirms, every phone drops its copy. If a confirmation gets lost, the receiver confirms again when the message shows up once more.",
             "The more phones run OFFGRID, the bigger the mesh. Ask friends and family to install it and open it once.",
         ),
     ),
@@ -3169,8 +3170,8 @@ private val guideTopics = listOf(
         "Logs",
         listOf(
             "If a message or a file does not go through, open Settings, then Logs. It lists every step, one line each: messages sent, received, delivered (second tick), dropped or resent, the Bluetooth link going up or down, and for files: offer, accept, connecting, which radio was used, how many bytes arrived, resume, decrypt and the exact error.",
-            "Tap Copy all and paste it to whoever is helping you. It holds only short ids, sizes, states and errors, never message text, file contents, names or keys, and it stays on your phone.",
-            "Refresh shows the newest lines. Clear empties it. It keeps the latest part only, so it never grows large.",
+            "Tap Share file to send the whole log as a text file (best, nothing gets cut off). Copy all puts the same text on the clipboard, but a very long paste can get cut by the app you paste into. It holds only short ids, sizes, states and errors, never message text, file contents, names or keys, and it stays on your phone until you share it.",
+            "Busy mesh traffic (messages passed on for others, delivery confirmations, duplicates) is shown as one summary line every 10 seconds, so the log stays readable. Refresh shows the newest lines. Clear empties it. It keeps the latest part only, so it never grows large.",
         ),
     ),
     GuideTopic(
@@ -3459,6 +3460,19 @@ private fun FileLogView(repo: Repository, onBack: () -> Unit) {
                 clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
                 Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
             }) { Text("Copy all") }
+            TextButton(onClick = {
+                try {
+                    val dir = File(context.filesDir, "logs").apply { mkdirs() }
+                    val f = File(dir, "offgrid-log.txt")
+                    f.writeText(repo.fileLogText())
+                    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", f)
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    context.startActivity(Intent.createChooser(send, "Share log"))
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Could not share the log.", Toast.LENGTH_SHORT).show()
+                }
+            }) { Text("Share file") }
             TextButton(onClick = { confirmClear = true }) { Text("Clear") }
         }
         Text(
