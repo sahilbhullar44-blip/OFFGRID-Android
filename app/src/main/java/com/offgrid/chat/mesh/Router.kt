@@ -60,6 +60,9 @@ class Router(
     }
     private val buckets = HashMap<String, Bucket>()
     private val lastDropLog = HashMap<String, Long>()
+    private val syncSent = object : LinkedHashMap<String, Long>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > MAX_SEEN
+    }
 
     /** Send a packet to the phones in range right now only: not kept, not resent later. For short-lived signals. */
     @Synchronized
@@ -179,9 +182,21 @@ class Router(
             theirs.add(Hex.encode(hello.payload.copyOfRange(offset, offset + Packet.ID_SIZE)))
             offset += Packet.ID_SIZE
         }
+        // A hello only lists the newest few messages, so older ones always look "missing". Do not send the same
+        // packet to the same phone again for a while, or every hello re-floods the link with duplicates.
+        val now = clock()
+        var skipped = 0
         val missing = store.snapshot()
             .filter { it.packet.idHex !in theirs }
+            .filter {
+                val last = syncSent[peer + "|" + it.packet.idHex]
+                val recent = last != null && now - last < SYNC_RESEND_MS
+                if (recent) skipped++
+                !recent
+            }
             .takeLast(MAX_SYNC_SEND)
+        missing.forEach { syncSent[peer + "|" + it.packet.idHex] = now }
+        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${missing.size}, skipped $skipped sent recently")
         missing.forEachIndexed { i, stored ->
             host.postDelayed(i * SYNC_SPACING_MS) { host.sendTo(peer, stored.packet.encode()) }
         }
@@ -218,7 +233,7 @@ class Router(
         val sos = type == PacketType.SOS
         val key = peer + if (sos) "#sos" else "#msg"
         val bucket = buckets.getOrPut(key) {
-            if (sos) Bucket(10.0, 0.2 / 1000.0) else Bucket(40.0, 0.5 / 1000.0)
+            if (sos) Bucket(10.0, 0.2 / 1000.0) else Bucket(80.0, 1.5 / 1000.0)
         }
         return bucket.take(clock())
     }
@@ -229,6 +244,7 @@ class Router(
         const val MAX_SEEN = 4096
         const val MAX_HELLO_IDS = 40
         const val MAX_SYNC_SEND = 25
+        const val SYNC_RESEND_MS = 5 * 60_000L
         const val SYNC_SPACING_MS = 60L
         const val JITTER_MIN_MS = 20
         const val JITTER_RANGE_MS = 130
