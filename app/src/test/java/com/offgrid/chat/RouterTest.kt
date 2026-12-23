@@ -22,6 +22,9 @@ class RouterTest {
         val acks = mutableListOf<String>()
         val intros = mutableListOf<Pair<String, Packet>>()
         var accept = true
+        var proofOk = true
+
+        override fun verifyAck(messageId: ByteArray, from: ByteArray, tag: ByteArray?): Boolean = proofOk
 
         override fun peers(): Collection<String> = peerList
         override fun sendTo(peer: String, data: ByteArray) {
@@ -343,6 +346,60 @@ class RouterTest {
         assertTrue(store.contains(dm.idHex))
         now += 2L * 24 * 60 * 60 * 1000
         assertEquals(0, store.snapshot().size)
+    }
+
+    private fun intro(from: ByteArray) = packet(PacketType.INTRO, 1, from, Packet.ZERO_ID)
+
+    @Test
+    fun messageGoesStraightToTheReceiverWhenInRange() {
+        host.peerList.addAll(listOf("p1", "p2"))
+        router.onReceive("p2", intro(alice).encode())
+        router.sendOwn(packet(PacketType.DM, 7, me, alice))
+        assertEquals(1, host.sentTo("p2", PacketType.DM).size)
+        assertTrue(host.sentTo("p1", PacketType.DM).isEmpty())
+    }
+
+    @Test
+    fun waitingMessageIsPushedAsSoonAsTheReceiverIntroducesItself() {
+        val mine = packet(PacketType.DM, 7, me, alice)
+        router.sendOwn(mine) // nobody around
+        host.peerList.add("p1")
+        router.onReceive("p1", intro(alice).encode())
+        host.flush()
+        assertEquals(1, host.sentTo("p1", PacketType.DM).size)
+    }
+
+    @Test
+    fun aConfirmationThatCannotBeVerifiedDoesNotCount() {
+        host.peerList.add("p1")
+        val mine = packet(PacketType.DM, 7, me, alice)
+        router.sendOwn(mine)
+        host.proofOk = false
+        router.onReceive("p1", packet(PacketType.ACK, 7, alice, me, mine.id).encode())
+        assertTrue(host.acks.isEmpty())
+        assertTrue(router.store.contains(mine.idHex))
+    }
+
+    @Test
+    fun aRelayDoesNotPassOnAMessageAlreadyConfirmed() {
+        host.peerList.addAll(listOf("p1", "p2"))
+        val dm = packet(PacketType.DM, 5, alice, bob)
+        router.onReceive("p1", dm.encode())
+        router.onReceive("p2", packet(PacketType.ACK, 5, bob, alice, dm.id).encode())
+        host.flush()
+        assertTrue(host.sentTo("p2", PacketType.DM).isEmpty())
+    }
+
+    @Test
+    fun aRelayHandsAMessageToALimitedNumberOfPhones() {
+        val dm = packet(PacketType.DM, 5, alice, bob)
+        router.store.put(dm)
+        for (i in 1..(Router.MAX_RELAY_HANDOFFS + 3)) {
+            host.peerList.add("p$i")
+            router.onReceive("p$i", hello(ByteArray(8) { (10 + i).toByte() }).encode())
+        }
+        host.flush()
+        assertEquals(Router.MAX_RELAY_HANDOFFS, host.sent.count { it.second.type == PacketType.DM })
     }
 
     @Test

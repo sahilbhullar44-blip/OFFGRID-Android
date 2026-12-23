@@ -1970,6 +1970,24 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         notifySos(alert)
     }
 
+    /** The key shared with the person [id], if we know their public key. */
+    private fun keyWith(id: ByteArray): ByteArray? {
+        val hex = Hex.encode(id)
+        val pub = _contacts.value.firstOrNull { it.idHex == hex }?.pub
+            ?: _groups.value.firstNotNullOfOrNull { g -> g.members.firstOrNull { it.idHex == hex } }?.pub
+            ?: introCache[hex]?.pub
+            ?: return null
+        return identity.sharedKey(pub)
+    }
+
+    override fun ackProof(original: Packet): ByteArray? = keyWith(original.sender)?.let { Crypto.ackTag(it, original.id) }
+
+    override fun verifyAck(messageId: ByteArray, from: ByteArray, tag: ByteArray?): Boolean {
+        if (tag == null) return false
+        val key = keyWith(from) ?: return false
+        return java.security.MessageDigest.isEqual(Crypto.ackTag(key, messageId), tag)
+    }
+
     override fun onAck(messageId: ByteArray) {
         val acked = Hex.encode(messageId)
         val id = ackMap[acked] ?: acked

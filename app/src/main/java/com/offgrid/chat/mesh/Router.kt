@@ -36,6 +36,12 @@ class Router(
 
         /** An ACK addressed to this phone for one of our messages. */
         fun onAck(messageId: ByteArray)
+
+        /** A short proof that we really read [original]: a MAC made with the key only we and its sender share. */
+        fun ackProof(original: Packet): ByteArray? = null
+
+        /** Is this ACK really from the person we sent the message to? Nobody else can make the proof. */
+        fun verifyAck(messageId: ByteArray, from: ByteArray, tag: ByteArray?): Boolean = true
     }
 
     private class Bucket(val capacity: Double, val refillPerMs: Double) {
@@ -57,6 +63,12 @@ class Router(
     private val seen = object : LinkedHashMap<String, MutableSet<String>>(256, 0.75f, false) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?): Boolean =
             size > MAX_SEEN
+    }
+    // link -> who is on the other end (from its INTRO), so a message can be handed straight to its receiver
+    private val peerIds = HashMap<String, ByteArray>()
+    // relayed message id -> phones we already handed it to (a relay passes each message to a limited number of new phones)
+    private val handed = object : LinkedHashMap<String, MutableSet<String>>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?): Boolean = size > MAX_SEEN
     }
     private val buckets = HashMap<String, Bucket>()
     private val counts = LinkedHashMap<String, Int>()
@@ -82,9 +94,14 @@ class Router(
         seen[packet.idHex] = HashSet()
         store.put(packet)
         val data = packet.encode()
-        com.offgrid.chat.data.FileLog.add("msg", packet.idHex, "sent ${packet.type} to ${host.peers().size} phone(s) now, kept to resend when someone comes near (${store.snapshot().size} kept)")
-        for (peer in host.peers()) host.sendTo(peer, data)
+        // the receiver is in range: hand it straight to them. If no confirmation comes, the retry goes to everyone.
+        val direct = if (packet.type == PacketType.DM) peersOf(packet.recipient) else emptyList()
+        val targets = if (direct.isNotEmpty()) direct else host.peers().toList()
+        com.offgrid.chat.data.FileLog.add("msg", packet.idHex, "sent ${packet.type} to ${targets.size} phone(s) now${if (direct.isNotEmpty()) " (the receiver is in range, sent straight to them)" else ""}, kept to resend when someone comes near (${store.snapshot().size} kept)")
+        for (peer in targets) host.sendTo(peer, data)
     }
+
+    private fun peersOf(id: ByteArray): List<String> = host.peers().filter { peerIds[it]?.contentEquals(id) == true }
 
     /** Raw frame from a neighbour. */
     @Synchronized
@@ -107,7 +124,9 @@ class Router(
             return
         }
         if (packet.type == PacketType.INTRO) {
+            if (!packet.sender.contentEquals(myId)) peerIds[peer] = packet.sender
             host.onIntro(peer, packet)
+            pushForRecipient(peer)
             return
         }
         val key = packet.idHex
@@ -148,12 +167,23 @@ class Router(
                 relay(packet)
             }
             PacketType.ACK -> {
-                if (packet.payload.size == Packet.ID_SIZE) {
-                    store.remove(Hex.encode(packet.payload))
+                val size = packet.payload.size
+                if (size == Packet.ID_SIZE || size == Packet.ID_SIZE + ACK_TAG_SIZE) {
+                    val id = packet.payload.copyOfRange(0, Packet.ID_SIZE)
+                    val idHex = Hex.encode(id)
                     if (forMe) {
-                        com.offgrid.chat.data.FileLog.add("msg", Hex.encode(packet.payload), "delivery confirmation (ack) for me")
-                        host.onAck(packet.payload)
+                        val tag = if (size > Packet.ID_SIZE) packet.payload.copyOfRange(Packet.ID_SIZE, size) else null
+                        if (host.verifyAck(id, packet.sender, tag)) {
+                            store.remove(idHex)
+                            com.offgrid.chat.data.FileLog.add("msg", idHex, "delivery confirmation (ack) for me")
+                            host.onAck(id)
+                        } else {
+                            // Not proven by the receiver: it could be forged, so our copy stays and keeps being retried.
+                            com.offgrid.chat.data.FileLog.add("msg", idHex, "ignored a delivery confirmation that could not be verified")
+                        }
                     } else {
+                        // relays cannot check it (only the two people share the key); they drop their copy and pass it on
+                        store.remove(idHex)
                         count("acks passed on")
                         relay(packet)
                     }
@@ -183,6 +213,7 @@ class Router(
 
     @Synchronized
     fun onPeerDisconnected(peer: String) {
+        peerIds.remove(peer)
         buckets.remove("$peer#msg")
         buckets.remove("$peer#sos")
     }
@@ -199,9 +230,15 @@ class Router(
         // or gave us itself, it already has: never send it back. Anything else is sent at most once per few minutes.
         theirs.forEach { seen[it]?.add(peer) }
         val now = clock()
+        val peerId = peerIds[peer]
         var skipped = 0
         var theyHave = 0
+        var capped = 0
+        // messages addressed to this very phone go first, always, whatever was sent before
+        val first = pendingForRecipient(peer, now, theirs)
+        val firstIds = first.map { it.packet.idHex }.toHashSet()
         val candidates = store.snapshot()
+            .filter { it.packet.idHex !in firstIds }
             .filter {
                 val has = it.packet.idHex in theirs || seen[it.packet.idHex]?.contains(peer) == true
                 if (has) theyHave++
@@ -215,15 +252,61 @@ class Router(
                 if (recent) skipped++
                 !recent
             }
+            .filter {
+                val ok = handoffOk(it.packet, peer, peerId)
+                if (!ok) capped++
+                ok
+            }
         // newest pending messages first in line, SOS always on top
-        val missing = (candidates.filter { it.packet.type != PacketType.SOS } + candidates.filter { it.packet.type == PacketType.SOS })
+        val rest = (candidates.filter { it.packet.type != PacketType.SOS } + candidates.filter { it.packet.type == PacketType.SOS })
             .takeLast(MAX_SYNC_SEND)
             .sortedByDescending { it.packet.type == PacketType.SOS }
-        missing.forEach { syncSent[peer + "|" + it.packet.idHex] = now }
-        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${missing.size}, they already have $theyHave, skipped $skipped sent recently")
+        rest.forEach {
+            syncSent[peer + "|" + it.packet.idHex] = now
+            markHanded(it.packet, peer)
+        }
+        val missing = first + rest
+        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${missing.size} (${first.size} for this phone itself), they already have $theyHave, skipped $skipped sent recently, $capped held back (already passed to enough phones)")
         missing.forEachIndexed { i, stored ->
             host.postDelayed(i * SYNC_SPACING_MS) { host.sendTo(peer, stored.packet.encode()) }
         }
+    }
+
+    /** Waiting messages whose receiver is exactly this phone. They bypass the usual limits. */
+    private fun pendingForRecipient(peer: String, now: Long, theirs: Set<String> = emptySet()): List<StoredPacket> {
+        val peerId = peerIds[peer] ?: return emptyList()
+        val list = store.snapshot()
+            .filter { it.packet.type == PacketType.DM && it.packet.recipient.contentEquals(peerId) }
+            .filter { it.packet.idHex !in theirs && seen[it.packet.idHex]?.contains(peer) != true }
+            .filter {
+                val last = syncSent["push|$peer|${it.packet.idHex}"]
+                last == null || now - last >= PUSH_DEBOUNCE_MS
+            }
+            .take(MAX_PUSH)
+        list.forEach { syncSent["push|$peer|${it.packet.idHex}"] = now }
+        return list
+    }
+
+    /** A phone just told us who it is: if we carry mail for it, give it that right away. */
+    private fun pushForRecipient(peer: String) {
+        val list = pendingForRecipient(peer, clock())
+        if (list.isEmpty()) return
+        com.offgrid.chat.data.FileLog.add("msg", null, "${list.size} message(s) waiting for ${peer.takeLast(5)} itself, sending them first")
+        list.forEachIndexed { i, stored ->
+            host.postDelayed(i * SYNC_SPACING_MS) { host.sendTo(peer, stored.packet.encode()) }
+        }
+    }
+
+    private fun handoffOk(p: Packet, peer: String, peerId: ByteArray?): Boolean {
+        if (p.type != PacketType.DM || p.sender.contentEquals(myId)) return true
+        if (peerId != null && p.recipient.contentEquals(peerId)) return true
+        val set = handed[p.idHex] ?: return true
+        return peer in set || set.size < MAX_RELAY_HANDOFFS
+    }
+
+    private fun markHanded(p: Packet, peer: String) {
+        if (p.type != PacketType.DM || p.sender.contentEquals(myId)) return
+        handed.getOrPut(p.idHex) { HashSet() }.add(peer)
     }
 
     private fun relay(packet: Packet) {
@@ -238,15 +321,30 @@ class Router(
     private fun forward(packet: Packet) {
         val data = packet.encode()
         val targets = synchronized(this) {
+            if (packet.type != PacketType.ACK && !store.contains(packet.idHex)) {
+                // confirmed as delivered while we were waiting to pass it on
+                count("relays cancelled, already delivered")
+                return
+            }
             val heard = seen[packet.idHex] ?: emptySet<String>()
-            host.peers().filter { it !in heard }
+            var list = host.peers().filter { it !in heard }
+            if (packet.type == PacketType.DM) {
+                val direct = list.filter { peerIds[it]?.contentEquals(packet.recipient) == true }
+                // the receiver is right here: give it to them only. In a crowd, a few random phones are enough.
+                if (direct.isNotEmpty()) list = direct
+                else if (list.size > MAX_FANOUT) list = list.shuffled(random).take(MAX_FANOUT)
+                list.forEach { markHanded(packet, it) }
+            }
+            list
         }
         for (peer in targets) host.sendTo(peer, data)
     }
 
+    private fun ackPayload(original: Packet): ByteArray = host.ackProof(original)?.let { original.id + it } ?: original.id
+
     private fun sendAck(original: Packet) {
         val ack = Packet(
-            PacketType.ACK, ACK_TTL, randomId(), myId, original.sender, clock(), original.id,
+            PacketType.ACK, ACK_TTL, randomId(), myId, original.sender, clock(), ackPayload(original),
         )
         seen[ack.idHex] = HashSet()
         val data = ack.encode()
@@ -260,7 +358,7 @@ class Router(
         val last = syncSent[k]
         if (last != null && now - last < ACK_RESEND_MS) return
         syncSent[k] = now
-        val ack = Packet(PacketType.ACK, ACK_TTL, randomId(), myId, original.sender, now, original.id)
+        val ack = Packet(PacketType.ACK, ACK_TTL, randomId(), myId, original.sender, now, ackPayload(original))
         seen[ack.idHex] = HashSet()
         host.sendTo(peer, ack.encode())
     }
@@ -301,5 +399,10 @@ class Router(
         const val JITTER_MIN_MS = 20
         const val JITTER_RANGE_MS = 130
         const val ACK_TTL = 7
+        const val ACK_TAG_SIZE = 8
+        const val MAX_FANOUT = 6
+        const val MAX_RELAY_HANDOFFS = 8
+        const val MAX_PUSH = 25
+        const val PUSH_DEBOUNCE_MS = 10_000L
     }
 }

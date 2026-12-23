@@ -2602,6 +2602,12 @@ private fun Bubble(
                 Text((if (msg.edited && !msg.deleted) "edited " else "") + formatTime(msg.ts), fontSize = 11.sp, color = color)
                 if (outgoing && !msg.deleted && msg.fid == null) {
                     Text(" " + (if (msg.delivered || msg.seen) "✓✓" else "✓"), fontSize = 11.sp, color = if (msg.seen) seenColor else color)
+                    // one-to-one only: say so when a message has not reached the other phone yet
+                    if (!msg.delivered && !msg.seen && msg.gmid == null) {
+                        val age = System.currentTimeMillis() - msg.ts
+                        if (age > 3L * 24 * 60 * 60 * 1000) Text(" · not delivered", fontSize = 11.sp, color = color)
+                        else if (age > 2 * 60 * 1000) Text(" · waiting", fontSize = 11.sp, color = color)
+                    }
                 }
             }
         }
@@ -3153,6 +3159,8 @@ private val guideTopics = listOf(
             "After that it keeps relaying in the background, even when you close the app or remove it from recents. You do not need to be a contact or be paired with anyone.",
             "It stops if you force stop the app, switch Bluetooth off, or the phone restarts and blocks auto start. Then just open the app once again.",
             "A phone that never opened OFFGRID cannot relay, even if its Bluetooth is on.",
+            "When the receiver is in range, your message goes straight to them first. A relaying phone hands each message to a limited number of phones, so a crowd does not flood.",
+            "In one-to-one chats, one tick means sent, two ticks mean the other phone got it. After a few minutes without that you may see 'waiting', and after 3 days 'not delivered'. Delivery confirmations are checked, so another phone cannot fake your second tick. Everyone needs the latest version: an older one cannot confirm to a newer one.",
             "A relaying phone keeps only messages that are still waiting for delivery, and hands them to each new phone it meets. Every waiting message, yours or someone else's, is kept for 3 days (room for 2000 of them) and handed on whenever a phone is near. Messages you sent yourself are tried again every minute until the receiver confirms, others every few minutes. Only when the store is completely full does the oldest one go. It never sends a phone the messages that phone already has, and once the receiver confirms, every phone drops its copy. If a confirmation gets lost, the receiver confirms again when the message shows up once more.",
             "The more phones run OFFGRID, the bigger the mesh. Ask friends and family to install it and open it once.",
         ),

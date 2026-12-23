@@ -103,6 +103,10 @@ object Crypto {
         return out
     }
 
+    /** Proof of delivery: only the two people who share [key] can make it. 8 bytes. */
+    fun ackTag(key: ByteArray, messageId: ByteArray): ByteArray =
+        hmac(key, "offgrid-ack".toByteArray(Charsets.UTF_8) + messageId).copyOf(8)
+
     private fun hmac(key: ByteArray, data: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
