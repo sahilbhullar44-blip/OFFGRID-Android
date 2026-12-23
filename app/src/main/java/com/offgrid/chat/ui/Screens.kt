@@ -421,6 +421,7 @@ private fun Shell(repo: Repository) {
         backStack.clear()
         screen = next
     }
+    var storyFull by remember { mutableStateOf(false) } // a story screen that covers the tabs
     val bluetoothOn by rememberBluetoothOn()
     val enableBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
     val scan = rememberCardScanner { text ->
@@ -493,7 +494,7 @@ private fun Shell(repo: Repository) {
                     onOpenGroup = { open(Screen.GroupChat(it)) },
                     onBell = { open(Screen.Notifications) },
                 )
-                is Screen.Stories -> StoriesScreen(repo)
+                is Screen.Stories -> StoriesScreen(repo, onFullScreen = { storyFull = it })
                 is Screen.Me -> MeScreen(repo, onScan = scan)
                 is Screen.Settings -> SettingsScreen(
                     repo,
@@ -533,7 +534,7 @@ private fun Shell(repo: Repository) {
                 )
             }
         }
-        if (screen is Screen.Chats || screen is Screen.Stories || screen is Screen.Me || screen is Screen.Settings) {
+        if (screen is Screen.Chats || (screen is Screen.Stories && !storyFull) || screen is Screen.Me || screen is Screen.Settings) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(Modifier.fillMaxWidth()) {
                 val allMessages by repo.messages.collectAsState()
@@ -3160,7 +3161,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "Stories",
         listOf(
-            "Open the Stories tab. The camera button takes a photo with your phone's camera (front or back), the picture button chooses up to 10 photos, and each photo can have its own caption. The pencil is for text: pick a background colour and type, with emoji from your keyboard. A story lasts 24 hours.",
+            "Open the Stories tab. Tap the camera button: take a photo (front or back camera, with flash), choose up to 10 from the gallery, or tap Text to write on a colour with emoji from your keyboard. Each photo can have its own caption. A story lasts 24 hours.",
             "While watching, tap the right side for the next one, the left side to go back, and hold to pause. Type in Reply to answer in chat.",
             "Only your saved contacts can see it, and only after their phone has been within Bluetooth range of yours. Stories are not relayed through other phones. They must have saved you as a contact too.",
             "For photo stories both phones need Wi-Fi and Bluetooth on, and the file permissions given.",

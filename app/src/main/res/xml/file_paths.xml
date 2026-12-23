@@ -3,5 +3,4 @@
     <files-path name="received" path="received/" />
     <files-path name="sent" path="sent/" />
     <files-path name="logs" path="logs/" />
-    <cache-path name="camera" path="camera/" />
 </paths>

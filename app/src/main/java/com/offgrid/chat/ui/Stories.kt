@@ -1,21 +1,18 @@
 package com.offgrid.chat.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.onFocusChanged
@@ -43,7 +40,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,8 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.offgrid.chat.data.Repository
 import com.offgrid.chat.data.Story
 import com.offgrid.chat.data.StoryCenter
@@ -84,54 +78,32 @@ import java.util.Locale
 private fun storyTime(ts: Long) = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
 
 @Composable
-fun StoriesScreen(repo: Repository) {
+fun StoriesScreen(repo: Repository, onFullScreen: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val all by repo.stories.stories.collectAsState()
     val contacts by repo.contacts.collectAsState()
     val names = remember(contacts) { contacts.associate { it.idHex to it.name } }
     var writing by remember { mutableStateOf(false) }
-    var choosing by remember { mutableStateOf(false) }
+    var shooting by remember { mutableStateOf(false) } // the camera screen is open
     var photos by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val captions = remember { mutableStateMapOf<Uri, String>() }
     var viewing by remember { mutableStateOf<String?>(null) } // author id
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     fun take(more: List<Uri>) {
+        if (more.isEmpty()) return
         val all = (photos + more).distinct()
         if (all.size > StoryCenter.MAX_PER_PERSON) say("At most ${StoryCenter.MAX_PER_PERSON} photos at a time")
         photos = all.take(StoryCenter.MAX_PER_PERSON)
+        shooting = false
     }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { take(it) }
-    // the phone's own camera app, so both cameras, flash and zoom work as usual
-    var shot by rememberSaveable { mutableStateOf<String?>(null) }
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val file = shot?.let { File(it) }
-        if (ok && file != null && file.length() > 0) {
-            take(listOf(FileProvider.getUriForFile(context, context.packageName + ".files", file)))
-        } else {
-            file?.delete()
-        }
+    fun clearShots() {
+        File(context.cacheDir, "camera").listFiles()?.forEach { it.delete() }
     }
-    fun openCamera() {
-        try {
-            val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-            val file = File(dir, "shot_${System.currentTimeMillis()}.jpg")
-            shot = file.absolutePath
-            camera.launch(FileProvider.getUriForFile(context, context.packageName + ".files", file))
-        } catch (_: Exception) {
-            say("Could not open the camera")
-        }
-    }
-    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) openCamera() else say("Camera permission is needed to take a photo")
-    }
-    fun useCamera() {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            openCamera()
-        } else {
-            askCamera.launch(Manifest.permission.CAMERA)
-        }
-    }
-    fun clearShots() = File(context.cacheDir, "camera").listFiles()?.forEach { it.delete() }
+    val full = writing || shooting || photos.isNotEmpty() || viewing != null
+    LaunchedEffect(full) { onFullScreen(full) }
+    DisposableEffect(Unit) { onDispose { onFullScreen(false) } }
 
     val live = all.filter { !it.expired() }.sortedBy { it.ts }
     val mine = live.filter { it.mine }
@@ -142,6 +114,65 @@ fun StoriesScreen(repo: Repository) {
     val recent = others.filter { e -> e.value.any { !it.seen } }
     val viewed = others.filter { e -> e.value.all { it.seen } }
 
+    // Full screens are drawn in place of the list (not as dialogs), so nothing ends up below the edge of the phone.
+    val watching = viewing?.let { author -> live.filter { it.authorId == author && (!it.photo || it.path != null) } }
+    if (watching != null) {
+        if (watching.isEmpty()) {
+            viewing = null
+        } else {
+            val author = watching.first().authorId
+            StoryViewer(repo, watching, if (watching.first().mine) "My story" else names[author].orEmpty(), names, onClose = { viewing = null })
+        }
+        return
+    }
+    if (writing) {
+        TextStoryComposer(
+            onClose = { writing = false },
+            onShare = { words, style ->
+                val error = repo.stories.postText(words, style)
+                if (error != null) say(error) else writing = false
+            },
+        )
+        return
+    }
+    if (shooting) {
+        StoryCamera(
+            onPhoto = { take(listOf(it)) },
+            onGallery = { gallery.launch("image/*") },
+            onText = {
+                shooting = false
+                writing = true
+            },
+            onClose = { shooting = false },
+        )
+        return
+    }
+    if (photos.isNotEmpty()) {
+        PhotoStoryComposer(
+            repo, photos, captions,
+            onRemove = { gone -> photos = photos - gone },
+            onAdd = { shooting = true },
+            onClose = {
+                photos = emptyList()
+                captions.clear()
+                clearShots()
+            },
+            onShare = { chosen ->
+                photos = emptyList()
+                captions.clear()
+                scope.launch {
+                    val failed = withContext(Dispatchers.IO) {
+                        val n = chosen.count { (uri, words) -> repo.stories.postPhoto(uri, words) != null }
+                        clearShots()
+                        n
+                    }
+                    say(if (failed == 0) "Story shared" else "$failed photo(s) could not be added")
+                }
+            },
+        )
+        return
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Text("Stories", fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 8.dp))
@@ -151,8 +182,8 @@ fun StoriesScreen(repo: Repository) {
                     StoryRow(
                         "My story",
                         if (mine.isEmpty()) "Tap to add" else "${storyTime(mine.last().ts)} \u00b7 seen by $views",
-                        mine, plus = true, onPlus = { choosing = true },
-                    ) { if (mine.isEmpty()) choosing = true else viewing = mine.first().authorId }
+                        mine, plus = true, onPlus = { shooting = true },
+                    ) { if (mine.isEmpty()) shooting = true else viewing = mine.first().authorId }
                 }
                 if (recent.isNotEmpty()) item { SectionTitle("Recent updates") }
                 items(recent, key = { it.key }) { (author, list) ->
@@ -172,84 +203,11 @@ fun StoriesScreen(repo: Repository) {
                 }
             }
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant).clickable { writing = true },
-                contentAlignment = Alignment.Center,
-            ) { Text("\u270E", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface) }
-            Spacer(Modifier.size(12.dp))
-            Box(
-                Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant).clickable { gallery.launch("image/*") }
-                    .semantics { contentDescription = "Photos from gallery" },
-                contentAlignment = Alignment.Center,
-            ) { GalleryIcon(MaterialTheme.colorScheme.onSurface) }
-            Spacer(Modifier.size(12.dp))
-            Box(
-                Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { useCamera() }
-                    .semantics { contentDescription = "Take a photo" },
-                contentAlignment = Alignment.Center,
-            ) { CameraIcon(MaterialTheme.colorScheme.onPrimary) }
-        }
-    }
-
-    if (choosing) {
-        AlertDialog(
-            onDismissRequest = { choosing = false },
-            title = { Text("Add to my story") },
-            text = {
-                Column {
-                    TextButton(onClick = { choosing = false; useCamera() }) { Text("Camera") }
-                    TextButton(onClick = { choosing = false; gallery.launch("image/*") }) { Text("Gallery") }
-                    TextButton(onClick = { choosing = false; writing = true }) { Text("Text") }
-                }
-            },
-            confirmButton = { TextButton(onClick = { choosing = false }) { Text("Cancel") } },
-        )
-    }
-
-    if (writing) {
-        TextStoryComposer(
-            onClose = { writing = false },
-            onShare = { words, style ->
-                val error = repo.stories.postText(words, style)
-                if (error != null) say(error) else writing = false
-            },
-        )
-    }
-
-    if (photos.isNotEmpty()) {
-        PhotoStoryComposer(
-            repo, photos,
-            onRemove = { gone -> photos = photos - gone },
-            onGallery = { gallery.launch("image/*") },
-            onCamera = { useCamera() },
-            onClose = {
-                photos = emptyList()
-                clearShots()
-            },
-            onShare = { chosen ->
-                photos = emptyList()
-                scope.launch {
-                    val failed = withContext(Dispatchers.IO) {
-                        chosen.count { (uri, words) -> repo.stories.postPhoto(uri, words) != null }.also { clearShots() }
-                    }
-                    say(if (failed == 0) "Story shared" else "$failed photo(s) could not be added")
-                }
-            },
-        )
-    }
-
-    viewing?.let { author ->
-        val list = live.filter { it.authorId == author && (!it.photo || it.path != null) }
-        if (list.isEmpty()) {
-            viewing = null
-        } else {
-            val isMine = list.first().mine
-            StoryViewer(
-                repo, list, if (isMine) "My story" else names[author].orEmpty(), names,
-                onClose = { viewing = null },
-            )
-        }
+        Box(
+            Modifier.align(Alignment.BottomEnd).padding(16.dp).size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+                .clickable { shooting = true }.semantics { contentDescription = "New story" },
+            contentAlignment = Alignment.Center,
+        ) { CameraIcon(MaterialTheme.colorScheme.onPrimary) }
     }
 }
 
@@ -259,7 +217,7 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun CameraIcon(tint: Color) {
+internal fun CameraIcon(tint: Color) {
     Canvas(Modifier.size(26.dp)) {
         val u = size.width / 24f
         val line = Stroke(width = 2f * u)
@@ -363,8 +321,8 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
         }
         next()
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(if (story.photo) Color.Black else storyColor(story.id, story.style)).imePadding()) {
+    BackHandler(onBack = onClose)
+        Column(Modifier.fillMaxSize().background(if (story.photo) Color.Black else storyColor(story.id, story.style))) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 list.indices.forEach { n ->
                     Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f))) {
@@ -434,7 +392,6 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                 }
             }
         }
-    }
 }
 
 private const val STORY_SHOW_MS = 5_000f

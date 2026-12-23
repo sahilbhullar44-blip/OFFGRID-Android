@@ -1,6 +1,7 @@
 package com.offgrid.chat.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,7 +27,6 @@ import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -52,8 +51,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.offgrid.chat.data.Repository
 import com.offgrid.chat.mesh.Envelope
 import kotlinx.coroutines.Dispatchers
@@ -96,8 +93,8 @@ internal fun TextStoryComposer(onClose: () -> Unit, onShare: (String, Int) -> Un
     var words by rememberSaveable { mutableStateOf("") }
     var style by rememberSaveable { mutableStateOf(1) }
     val focus = remember { FocusRequester() }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(storyColor("", style)).imePadding()) {
+    BackHandler(onBack = onClose)
+    Column(Modifier.fillMaxSize().background(storyColor("", style))) {
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onClose) { Text("\u2715", fontSize = 22.sp, color = Color.White) }
                 Spacer(Modifier.weight(1f))
@@ -115,24 +112,23 @@ internal fun TextStoryComposer(onClose: () -> Unit, onShare: (String, Int) -> Un
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
             }
-            LazyRow(
-                Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
-            ) {
-                items(storyColors.indices.toList()) { n ->
-                    Box(
-                        Modifier.size(36.dp).clip(CircleShape).background(Color(storyColors[n]))
-                            .border(if (style == n + 1) 3.dp else 1.dp, Color.White, CircleShape)
-                            .clickable { style = n + 1 },
-                    )
-                }
+        LazyRow(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+        ) {
+            items(storyColors.indices.toList()) { n ->
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).background(Color(storyColors[n]))
+                        .border(if (style == n + 1) 3.dp else 1.dp, Color.White, CircleShape)
+                        .clickable { style = n + 1 },
+                )
             }
         }
-        LaunchedEffect(Unit) {
-            delay(150) // the dialog window has to be there before the keyboard can open
-            focus.requestFocus()
-        }
+    }
+    LaunchedEffect(Unit) {
+        delay(150) // the field has to be on screen before the keyboard can open
+        focus.requestFocus()
     }
 }
 
@@ -150,63 +146,58 @@ private fun preview(repo: Repository, uri: Uri, side: Int): ImageBitmap? {
 internal fun PhotoStoryComposer(
     repo: Repository,
     photos: List<Uri>,
+    captions: MutableMap<Uri, String>,
     onRemove: (Uri) -> Unit,
-    onGallery: () -> Unit,
-    onCamera: () -> Unit,
+    onAdd: () -> Unit,
     onClose: () -> Unit,
     onShare: (List<Pair<Uri, String>>) -> Unit,
 ) {
-    val captions = remember { mutableStateMapOf<Uri, String>() }
-    var picked by remember { mutableStateOf(0) }
-    var before by remember { mutableStateOf(photos.size) }
-    // show the photo that was just added
-    LaunchedEffect(photos.size) {
-        if (photos.size > before) picked = before
-        before = photos.size
-    }
+    // starts on the newest, which is the one just taken or chosen
+    var picked by remember { mutableStateOf(photos.lastIndex) }
     val index = picked.coerceIn(0, photos.lastIndex)
     val current = photos[index]
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Color.Black).imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onClose) { Text("\u2715", fontSize = 22.sp, color = Color.White) }
-                Text("${index + 1} of ${photos.size}", fontSize = 14.sp, color = Color.White, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-                TextButton(onClick = { onRemove(current) }) { Text("Remove", color = Color.White) }
-            }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                preview(repo, current, 1280)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
-            }
-            LazyRow(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-            ) {
-                items(photos, key = { it.toString() }) { uri ->
-                    Box(
-                        Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(Color.DarkGray)
-                            .border(if (uri == current) 2.dp else 0.dp, if (uri == current) Color.White else Color.Transparent, RoundedCornerShape(8.dp))
-                            .clickable { picked = photos.indexOf(uri) },
-                    ) {
-                        preview(repo, uri, 160)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-                    }
+    BackHandler(onBack = onClose)
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onClose) { Text("\u2715", fontSize = 22.sp, color = Color.White) }
+            Text("${index + 1} of ${photos.size}", fontSize = 14.sp, color = Color.White, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            TextButton(onClick = { onRemove(current) }) { Text("Remove", color = Color.White) }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            preview(repo, current, 1280)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+        }
+        LazyRow(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+        ) {
+            items(photos, key = { it.toString() }) { uri ->
+                Box(
+                    Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(Color.DarkGray)
+                        .border(if (uri == current) 2.dp else 0.dp, if (uri == current) Color.White else Color.Transparent, RoundedCornerShape(8.dp))
+                        .clickable { picked = photos.indexOf(uri) },
+                ) {
+                    preview(repo, uri, 160)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.Center) {
-                TextButton(onClick = onGallery) { Text("+ Gallery", color = Color.White) }
-                TextButton(onClick = onCamera) { Text("+ Camera", color = Color.White) }
+            item(key = "add") {
+                Box(
+                    Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, Color.White, RoundedCornerShape(8.dp)).clickable(onClick = onAdd),
+                    contentAlignment = Alignment.Center,
+                ) { Text("+", fontSize = 24.sp, color = Color.White) }
             }
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextField(
-                    value = captions[current].orEmpty(),
-                    onValueChange = { if (fits(it)) captions[current] = it },
-                    placeholder = { Text("Caption for this photo") },
-                    colors = fieldColors(),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { onShare(photos.map { it to captions[it].orEmpty() }) }) {
-                    Text(if (photos.size == 1) "Share" else "Share ${photos.size}", color = Color.White)
-                }
+        }
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextField(
+                value = captions[current].orEmpty(),
+                onValueChange = { if (fits(it)) captions[current] = it },
+                placeholder = { Text("Caption for this photo") },
+                colors = fieldColors(),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { onShare(photos.map { it to captions[it].orEmpty() }) }) {
+                Text(if (photos.size == 1) "Share" else "Share ${photos.size}", color = Color.White)
             }
         }
     }
