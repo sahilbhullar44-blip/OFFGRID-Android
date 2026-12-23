@@ -37,6 +37,8 @@ object Envelope {
     const val MEMBER_NAME: Byte = 18
     const val FORWARDED: Byte = 19
     const val NODE_ID_SIZE = 8
+    const val FILE_SHARE: Byte = 21
+    const val FILE_HAVE: Byte = 22
     const val REPLY: Byte = 20
     const val MAX_QUOTE_BYTES = 60
     const val MAX_PERSON_NAME_BYTES = 96
@@ -103,6 +105,22 @@ object Envelope {
     fun encodeFileReply(fileId: ByteArray, accept: Boolean): ByteArray {
         require(fileId.size == FILE_ID_SIZE)
         return byteArrayOf(FILE_REPLY) + fileId + byteArrayOf(if (accept) 1 else 0)
+    }
+
+    /** A group member who received a file: "I have it too, fetch it from me". */
+    class FileShare(val fileId: ByteArray) : Body
+
+    /** "I already have this group file." */
+    class FileHave(val fileId: ByteArray) : Body
+
+    fun encodeFileShare(fileId: ByteArray): ByteArray {
+        require(fileId.size == FILE_ID_SIZE)
+        return byteArrayOf(FILE_SHARE) + fileId
+    }
+
+    fun encodeFileHave(fileId: ByteArray): ByteArray {
+        require(fileId.size == FILE_ID_SIZE)
+        return byteArrayOf(FILE_HAVE) + fileId
     }
 
     /** Sent back to whoever tried to add us to a group when we blocked them. */
@@ -276,6 +294,8 @@ object Envelope {
                     String(plain, head, plain.size - head, Charsets.UTF_8),
                 )
             }
+            FILE_SHARE -> if (plain.size != 1 + FILE_ID_SIZE) null else FileShare(plain.copyOfRange(1, plain.size))
+            FILE_HAVE -> if (plain.size != 1 + FILE_ID_SIZE) null else FileHave(plain.copyOfRange(1, plain.size))
             FILE_REPLY -> {
                 if (plain.size != 1 + FILE_ID_SIZE + 1) return null
                 FileReply(plain.copyOfRange(1, 1 + FILE_ID_SIZE), plain[1 + FILE_ID_SIZE].toInt() == 1)

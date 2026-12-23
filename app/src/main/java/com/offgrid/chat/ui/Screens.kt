@@ -3251,6 +3251,7 @@ private val guideTopics = listOf(
             "One-to-one chat: the other person sees the file and taps Accept. Group chat: it reaches every member by itself, so they only need to open it. A member whose Wi-Fi, Bluetooth or permissions are off sees an Accept button instead.",
             "One-to-one: a radar screen shows the progress. It says Connecting while the phones find each other, then the percentage as soon as they are connected. A line under it says which radio is used: Wi-Fi is fast, Bluetooth is slower. Files go through Google Nearby, which picks the radio by itself and prefers Wi-Fi; keep Wi-Fi on and allow Nearby Wi-Fi devices so it can. Tap Hide to keep chatting, it carries on in the background. Cancel (it asks you to confirm, so a stray tap does not stop a big file) stops it on both phones.",
             "In a group there is no popup. The file stays on offer for a day. Members who are near get it now, and the others get it by themselves as soon as their phone comes near yours (keep the app running). The message shows how many have it, such as 2 of 3 received. Each member sees the file once.",
+            "Members who have received a group file pass it on to the others for a day, so it keeps spreading even if you walk away. A phone serves up to 3 members at a time and messages keep working meanwhile. Turn this off in Settings with 'Pass group files on'. If you cancel a file, members you cannot reach may still pass it on until they hear about it.",
 "Keep the phones close (a few metres) and the app open until it finishes. The file goes straight between the phones over Wi-Fi Direct, encrypted, with no internet. Bluetooth is only used to find each other.",
             "Photos, videos and PDFs show a preview in the chat. Tap a photo to see it full screen in its real shape. The download icon saves the file to Downloads/OFFGRID (or starts the download if it has not arrived). Open shows it in another app. Under a finished file, Open and Save do the same. Other files show only the name.",
             "To pass a file on, press and hold it and use Copy then Paste in another chat, or Forward. This works for files you received and for files you sent from this version on, as long as the message is not deleted.",
@@ -3383,6 +3384,17 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () 
             })
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 20.dp))
+        val shareFiles by repo.shareFiles.collectAsState()
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Pass group files on")
+                Text(
+                    "After you receive a group file, your phone can give it to members who missed it. Uses some battery and storage for a day.",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = shareFiles, onCheckedChange = { repo.setShareFiles(it) })
+        }
         SettingRow("How to use", "Step by step help for every feature.", onGuide)
         SettingRow("Blocked people", "See who you blocked, and unblock them.", onBlocked)
         SettingRow("Back up identity", "Save your key, name, contacts and groups behind a passphrase.", onBackup)

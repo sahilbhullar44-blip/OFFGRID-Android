@@ -383,6 +383,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         val memberOfEndpoint = HashMap<String, String>()
         val memberOfPayload = HashMap<Long, String>()
         val done = HashSet<String>()
+        val serving = HashSet<String>() // endpoints being served right now
         FileLog.add("group-send", fileId, "advertising for the group, encrypted size ${encrypted.length()}")
         val payloadCallback = object : PayloadCallback() {
             override fun onPayloadReceived(endpointId: String, payload: Payload) {
@@ -420,6 +421,13 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         }
         val callbacks = object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+                // a few at a time, so each gets real speed; the others are offered again shortly
+                if (serving.size >= MAX_AT_ONCE) {
+                    FileLog.add("group-send", fileId, "busy with ${serving.size} members, ${info.endpointName.take(6)} has to wait")
+                    client.rejectConnection(endpointId)
+                    return
+                }
+                serving.add(endpointId)
                 memberOfEndpoint[endpointId] = info.endpointName
                 FileLog.add("group-send", fileId, "member ${info.endpointName.take(6)} connecting")
                 client.acceptConnection(endpointId, payloadCallback)
@@ -432,11 +440,13 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                     setBusy(true)
                     listener.onMemberActive(fileId, member)
                 } else {
+                    serving.remove(endpointId)
                     listener.onMemberFailed(fileId, member)
                 }
             }
 
             override fun onDisconnected(endpointId: String) {
+                serving.remove(endpointId)
                 val member = memberOfEndpoint[endpointId] ?: return
                 FileLog.add("group-send", fileId, "member ${member.take(6)} disconnected, done=${member in done}")
                 if (member !in done) listener.onMemberFailed(fileId, member)
@@ -446,8 +456,11 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         client.startAdvertising(fileId, SERVICE_ID, callbacks, options).addOnFailureListener { FileLog.add("group-send", fileId, "could not start advertising: $it") }
     }
 
-    fun stopMulti() {
-        FileLog.add("group-send", null, "stopped advertising")
+    /** Stops serving [fileId]. A transfer of another file that is running now is left alone. */
+    fun stopMulti(fileId: String) {
+        queue.removeAll { it.first == fileId }
+        if (running != fileId) return
+        FileLog.add("group-send", fileId, "stopped advertising")
         stopAll()
     }
 
@@ -460,5 +473,6 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         const val SERVICE_ID = "com.offgrid.chat.files"
         const val TIMEOUT_MS = 90_000L // with no bytes moving
         const val SEARCH_MS = 10 * 60_000L // looking for the other phone
+        const val MAX_AT_ONCE = 3 // group members served at the same time
     }
 }
