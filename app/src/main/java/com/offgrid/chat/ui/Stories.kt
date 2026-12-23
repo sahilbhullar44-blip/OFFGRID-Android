@@ -4,6 +4,23 @@ import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -79,30 +96,50 @@ fun StoriesScreen(repo: Repository) {
     val others = live.filter { !it.mine && it.authorId in names && (!it.photo || it.path != null) }
         .groupBy { it.authorId }.entries.sortedByDescending { e -> e.value.last().ts }
 
-    Column(Modifier.fillMaxSize()) {
-        Text("Stories", fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 8.dp))
-        Row(Modifier.padding(horizontal = 12.dp)) {
-            TextButton(onClick = { writing = true }) { Text("+ Text") }
-            TextButton(onClick = { pick.launch("image/*") }) { Text("+ Photo") }
-        }
-        LazyColumn(Modifier.fillMaxSize()) {
-            if (mine.isNotEmpty()) {
+    val recent = others.filter { e -> e.value.any { !it.seen } }
+    val viewed = others.filter { e -> e.value.all { it.seen } }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Text("Stories", fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 8.dp))
+            LazyColumn(Modifier.fillMaxSize()) {
                 item {
                     val views = mine.flatMap { it.views }.toSet().size
-                    StoryRow("My story", "${mine.size} \u00b7 seen by $views", fresh = false) { viewing = mine.first().authorId }
+                    StoryRow(
+                        "My story",
+                        if (mine.isEmpty()) "Tap to add a photo" else "${storyTime(mine.last().ts)} \u00b7 seen by $views",
+                        mine, plus = true, onPlus = { pick.launch("image/*") },
+                    ) { if (mine.isEmpty()) pick.launch("image/*") else viewing = mine.first().authorId }
+                }
+                if (recent.isNotEmpty()) item { SectionTitle("Recent updates") }
+                items(recent, key = { it.key }) { (author, list) ->
+                    StoryRow(names[author].orEmpty(), storyTime(list.last().ts), list) { viewing = author }
+                }
+                if (viewed.isNotEmpty()) item { SectionTitle("Viewed updates") }
+                items(viewed, key = { it.key }) { (author, list) ->
+                    StoryRow(names[author].orEmpty(), storyTime(list.last().ts), list) { viewing = author }
+                }
+                if (others.isEmpty()) {
+                    item {
+                        Text(
+                            "No stories yet. You see a saved contact's story after their phone has been near yours.",
+                            fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp),
+                        )
+                    }
                 }
             }
-            items(others, key = { it.key }) { (author, list) ->
-                StoryRow(names[author].orEmpty(), "${list.size} \u00b7 ${storyTime(list.last().ts)}", fresh = list.any { !it.seen }) { viewing = author }
-            }
-            if (others.isEmpty()) {
-                item {
-                    Text(
-                        "No stories yet. You see a saved contact's story after their phone has been near yours.",
-                        fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp),
-                    )
-                }
-            }
+        }
+        Column(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant).clickable { writing = true },
+                contentAlignment = Alignment.Center,
+            ) { Text("\u270E", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface) }
+            Spacer(Modifier.size(12.dp))
+            Box(
+                Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { pick.launch("image/*") }
+                    .semantics { contentDescription = "Add photo story" },
+                contentAlignment = Alignment.Center,
+            ) { CameraIcon(MaterialTheme.colorScheme.onPrimary) }
         }
     }
 
@@ -173,14 +210,80 @@ fun StoriesScreen(repo: Repository) {
 }
 
 @Composable
-private fun StoryRow(title: String, under: String, fresh: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        val ring = if (fresh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-        Box(Modifier.size(46.dp).clip(CircleShape).background(ring), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                Text(title.take(1).uppercase(), fontSize = 17.sp)
+private fun SectionTitle(text: String) {
+    Text(text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp))
+}
+
+@Composable
+private fun CameraIcon(tint: Color) {
+    Canvas(Modifier.size(26.dp)) {
+        val u = size.width / 24f
+        val line = Stroke(width = 2f * u)
+        drawRoundRect(tint, topLeft = Offset(2f * u, 7f * u), size = Size(20f * u, 13f * u), cornerRadius = CornerRadius(3f * u), style = line)
+        drawCircle(tint, radius = 3.5f * u, center = Offset(12f * u, 13.5f * u), style = line)
+        drawLine(tint, Offset(8f * u, 7f * u), Offset(10f * u, 4f * u), 2f * u)
+        drawLine(tint, Offset(10f * u, 4f * u), Offset(14f * u, 4f * u), 2f * u)
+        drawLine(tint, Offset(14f * u, 4f * u), Offset(16f * u, 7f * u), 2f * u)
+    }
+}
+
+/** Text stories get a solid colour, the same one on every phone. */
+private fun storyColor(id: String): Color {
+    val colors = listOf(0xFF1F6F5F, 0xFF6B4E9B, 0xFF9B4E4E, 0xFF2F5F8F, 0xFF7A5C1E, 0xFF455A64)
+    return Color(colors[(id.hashCode() and 0x7fffffff) % colors.size])
+}
+
+/** The round picture of a row: the latest story inside a ring with one piece per story, bright while unseen. */
+@Composable
+private fun StoryAvatar(title: String, list: List<Story>, plus: Boolean, onPlus: () -> Unit) {
+    val fresh = MaterialTheme.colorScheme.primary
+    val old = MaterialTheme.colorScheme.outline
+    val last = list.lastOrNull()
+    val thumb by produceState<ImageBitmap?>(null, last?.path) {
+        value = withContext(Dispatchers.IO) {
+            last?.path?.let { BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = 8 })?.asImageBitmap() }
+        }
+    }
+    Box(Modifier.size(54.dp)) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = 2.5.dp.toPx()
+            val gap = if (list.size > 1) 8f else 0f
+            val sweep = 360f / list.size.coerceAtLeast(1)
+            list.forEachIndexed { n, s ->
+                drawArc(
+                    if (!s.mine && !s.seen) fresh else old, -90f + n * sweep + gap / 2, sweep - gap, useCenter = false,
+                    topLeft = Offset(w / 2, w / 2), size = Size(size.width - w, size.height - w), style = Stroke(w),
+                )
             }
         }
+        Box(
+            Modifier.align(Alignment.Center).size(44.dp).clip(CircleShape)
+                .background(if (last != null && !last.photo) storyColor(last.id) else MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            val picture = thumb
+            if (picture != null) {
+                Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(
+                    (last?.takeIf { !it.photo }?.text ?: title).take(1).uppercase(), fontSize = 18.sp,
+                    color = if (last != null && !last.photo) Color.White else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        if (plus) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable(onClick = onPlus),
+                contentAlignment = Alignment.Center,
+            ) { Text("+", fontSize = 15.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onPrimary) }
+        }
+    }
+}
+
+@Composable
+private fun StoryRow(title: String, under: String, list: List<Story>, plus: Boolean = false, onPlus: () -> Unit = {}, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        StoryAvatar(title, list, plus, onPlus)
         Spacer(Modifier.size(14.dp))
         Column {
             Text(title, fontSize = 16.sp)
@@ -189,47 +292,111 @@ private fun StoryRow(title: String, under: String, fresh: Boolean, onClick: () -
     }
 }
 
-/** Full screen. Tap for the next one; the last tap closes. */
+/**
+ * Full screen on black. Bars on top fill as each story plays; tap the right side for the next one, the left side for the
+ * one before, press and hold to pause. Typing a reply also pauses.
+ */
 @Composable
 private fun StoryViewer(repo: Repository, list: List<Story>, title: String, names: Map<String, String>, onClose: () -> Unit) {
+    val context = LocalContext.current
     var at by remember { mutableStateOf(list.indexOfFirst { !it.mine && !it.seen }.coerceAtLeast(0)) }
     val index = at.coerceIn(0, list.lastIndex)
     val story = list[index]
+    val count by rememberUpdatedState(list.size)
+    val close by rememberUpdatedState(onClose)
+    var held by remember { mutableStateOf(false) }
+    var reply by remember { mutableStateOf("") }
+    var typing by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
     LaunchedEffect(story.id) { repo.stories.markSeen(story.id) }
     val picture by produceState<ImageBitmap?>(null, story.path) {
+        value = null
         value = withContext(Dispatchers.IO) { story.path?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
     }
+    fun next() {
+        if (at.coerceIn(0, count - 1) >= count - 1) close() else at = at.coerceIn(0, count - 1) + 1
+    }
+    LaunchedEffect(story.id) { progress = 0f }
+    LaunchedEffect(story.id, held, typing, picture == null) {
+        if (held || typing || (story.photo && picture == null)) return@LaunchedEffect
+        while (progress < 1f) {
+            delay(50)
+            progress += 50f / STORY_SHOW_MS
+        }
+        next()
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-                .clickable { if (index >= list.lastIndex) onClose() else at = index + 1 }.padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface)
-                    Text("${index + 1} of ${list.size} \u00b7 ${storyTime(story.ts)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxSize().background(if (story.photo) Color.Black else storyColor(story.id)).imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                list.indices.forEach { n ->
+                    Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f))) {
+                        val part = if (n < index) 1f else if (n == index) progress.coerceIn(0f, 1f) else 0f
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(part).background(Color.White))
+                    }
                 }
-                if (story.mine) TextButton(onClick = { repo.stories.delete(story.id) }) { Text("Delete") }
-                TextButton(onClick = onClose) { Text("Close") }
             }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onClose) { Text("\u2190", fontSize = 22.sp, color = Color.White) }
+                Column(Modifier.weight(1f)) {
+                    Text(title, fontSize = 16.sp, color = Color.White)
+                    Text(storyTime(story.ts), fontSize = 12.sp, color = Color.White.copy(alpha = 0.75f))
+                }
+                if (story.mine) TextButton(onClick = { repo.stories.delete(story.id) }) { Text("Delete", color = Color.White) }
+            }
+            Box(
+                Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+                    detectTapGestures(
+                        onPress = {
+                            held = true
+                            tryAwaitRelease()
+                            held = false
+                        },
+                        onLongPress = {},
+                        onTap = { if (it.x < size.width / 3) at = (at.coerceIn(0, count - 1) - 1).coerceAtLeast(0) else next() },
+                    )
+                },
+                contentAlignment = Alignment.Center,
+            ) {
                 if (story.photo) {
                     picture?.let { Image(it, contentDescription = story.text, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
                 } else {
-                    Text(story.text, fontSize = 26.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface)
+                    Text(story.text, fontSize = 28.sp, lineHeight = 36.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.padding(24.dp))
                 }
             }
             if (story.photo && story.text.isNotEmpty()) {
-                Text(story.text, fontSize = 16.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface)
+                Text(story.text, fontSize = 16.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.fillMaxWidth().padding(12.dp))
             }
             if (story.mine) {
                 val who = story.views.mapNotNull { names[it] }.joinToString()
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (who.isEmpty()) "Not seen yet" else "Seen by $who", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Received by ${story.got.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(if (who.isEmpty()) "Not seen yet" else "Seen by $who", fontSize = 14.sp, color = Color.White)
+                    Text("Received by ${story.got.size}", fontSize = 12.sp, color = Color.White.copy(alpha = 0.75f))
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextField(
+                        value = reply,
+                        onValueChange = { if (it.length <= 500) reply = it },
+                        placeholder = { Text("Reply") },
+                        colors = fieldColors(),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.weight(1f).onFocusChanged { typing = it.isFocused },
+                    )
+                    TextButton(
+                        enabled = reply.isNotBlank(),
+                        onClick = {
+                            val about = story.text.ifBlank { "photo" }
+                            val quote = Repository.Quote(story.authorId, Envelope.fitUtf8("Story: $about", Envelope.MAX_QUOTE_BYTES))
+                            repo.sendMessage(story.authorId, reply, quote = quote)
+                            reply = ""
+                            Toast.makeText(context, "Reply sent", Toast.LENGTH_SHORT).show()
+                            onClose()
+                        },
+                    ) { Text("Send", color = Color.White) }
                 }
             }
         }
     }
 }
+
+private const val STORY_SHOW_MS = 5_000f

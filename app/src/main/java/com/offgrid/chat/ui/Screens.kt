@@ -3160,7 +3160,8 @@ private val guideTopics = listOf(
     GuideTopic(
         "Stories",
         listOf(
-            "Open the Stories tab and tap + Text or + Photo. A story lasts 24 hours.",
+            "Open the Stories tab. Tap the camera button (or My story) for a photo, the pencil for text. A story lasts 24 hours.",
+            "While watching, tap the right side for the next one, the left side to go back, and hold to pause. Type in Reply to answer in chat.",
             "Only your saved contacts can see it, and only after their phone has been within Bluetooth range of yours. Stories are not relayed through other phones. They must have saved you as a contact too.",
             "For photo stories both phones need Wi-Fi and Bluetooth on, and the file permissions given.",
             "Open My story to see who has seen it, or to delete it. Deleting also removes it from contacts once the delete reaches them.",
