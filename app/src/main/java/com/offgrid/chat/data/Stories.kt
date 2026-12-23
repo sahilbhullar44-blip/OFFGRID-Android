@@ -37,6 +37,8 @@ data class Story(
     /** Mine: contacts whose phone has it, and contacts who opened it. */
     val got: Set<String> = emptySet(),
     val views: Set<String> = emptySet(),
+    /** Text stories: background colour, 0 for automatic. */
+    val style: Int = 0,
 ) {
     fun expired(now: Long = System.currentTimeMillis()) = now - ts >= LIFE_MS
 
@@ -102,20 +104,20 @@ class StoryCenter(
         val blocked = host.blocked()
         val targets = host.contacts().filter { it.idHex in near && it.idHex !in blocked }
         _stories.value.filter { it.mine }.forEach { s ->
-            val plain = Envelope.encodeStory(Hex.decode(s.id), s.ts, s.size, s.key?.let { Hex.decode(it) }, s.text)
+            val plain = Envelope.encodeStory(Hex.decode(s.id), s.ts, s.size, s.key?.let { Hex.decode(it) }, s.text, s.style)
             targets.filter { it.idHex !in s.got }.forEach { host.sendNow(it, plain) }
         }
     }
 
     // ---- my stories (any thread)
 
-    fun postText(text: String): String? {
+    fun postText(text: String, style: Int = 0): String? {
         val clean = text.trim()
         if (clean.isEmpty()) return "Write something first."
         if (clean.toByteArray(Charsets.UTF_8).size > Envelope.MAX_STORY_BYTES) return "That is too long for a story."
         handler.post {
             val id = Hex.encode(Crypto.randomBytes(Envelope.FILE_ID_SIZE))
-            add(Story(id, host.myId, mine = true, ts = System.currentTimeMillis(), text = clean, photo = false))
+            add(Story(id, host.myId, mine = true, ts = System.currentTimeMillis(), text = clean, photo = false, style = style))
         }
         return null
     }
@@ -182,7 +184,7 @@ class StoryCenter(
         if (now - ts >= Story.LIFE_MS || body.size > MAX_PHOTO_BYTES) return
         var s = find(id)
         if (s == null) {
-            s = Story(id, from.idHex, mine = false, ts = ts, text = body.text, photo = body.key != null, size = body.size, key = body.key?.let { Hex.encode(it) })
+            s = Story(id, from.idHex, mine = false, ts = ts, text = body.text, photo = body.key != null, size = body.size, key = body.key?.let { Hex.encode(it) }, style = body.style)
             add(s)
         }
         if (s.mine || s.authorId != from.idHex) return
@@ -318,7 +320,7 @@ class StoryCenter(
             arr.put(
                 JSONObject().put("id", it.id).put("author", it.authorId).put("mine", it.mine).put("ts", it.ts)
                     .put("text", it.text).put("photo", it.photo).put("size", it.size).put("key", it.key ?: "")
-                    .put("path", it.path ?: "").put("seen", it.seen)
+                    .put("path", it.path ?: "").put("seen", it.seen).put("style", it.style)
                     .put("got", JSONArray(it.got.toList())).put("views", JSONArray(it.views.toList())),
             )
         }
@@ -342,7 +344,7 @@ class StoryCenter(
                     o.getString("id"), o.getString("author"), o.getBoolean("mine"), o.getLong("ts"), o.getString("text"),
                     o.getBoolean("photo"), o.getLong("size"), o.getString("key").ifEmpty { null },
                     o.getString("path").ifEmpty { null }, o.getBoolean("seen"),
-                    set(o.getJSONArray("got")), set(o.getJSONArray("views")),
+                    set(o.getJSONArray("got")), set(o.getJSONArray("views")), o.optInt("style", 0),
                 )
             }.filter { !it.expired() }
         }
@@ -351,12 +353,19 @@ class StoryCenter(
     }
 
     /** The picture, upright and at most [MAX_SIDE] pixels on its long side, as JPEG. */
-    private fun shrink(uri: Uri): ByteArray? = try {
+    private fun shrink(uri: Uri): ByteArray? = preview(uri, MAX_SIDE)?.let {
+        val out = ByteArrayOutputStream()
+        it.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        out.toByteArray()
+    }
+
+    /** The photo turned the right way up, at most [side] pixels on its long side. Slow: not for the main thread. */
+    fun preview(uri: Uri, side: Int): Bitmap? = try {
         fun open() = app.contentResolver.openInputStream(uri)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= side) sample *= 2
         val raw = open()?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
         if (raw == null) {
             null
@@ -367,14 +376,12 @@ class StoryCenter(
                 ExifInterface.ORIENTATION_ROTATE_270 -> 270f
                 else -> 0f
             }
-            val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(raw.width, raw.height))
+            val scale = minOf(1f, side.toFloat() / maxOf(raw.width, raw.height))
             val m = Matrix().apply {
                 postScale(scale, scale)
                 postRotate(turn)
             }
-            val out = ByteArrayOutputStream()
-            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).compress(Bitmap.CompressFormat.JPEG, 80, out)
-            out.toByteArray()
+            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
         }
     } catch (_: Exception) {
         null

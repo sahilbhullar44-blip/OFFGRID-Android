@@ -3160,7 +3160,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "Stories",
         listOf(
-            "Open the Stories tab. Tap the camera button (or My story) for photos (you can pick up to 10 together), the pencil for text. A story lasts 24 hours.",
+            "Open the Stories tab. The camera button takes a photo with your phone's camera (front or back), the picture button chooses up to 10 photos, and each photo can have its own caption. The pencil is for text: pick a background colour and type, with emoji from your keyboard. A story lasts 24 hours.",
             "While watching, tap the right side for the next one, the left side to go back, and hold to pause. Type in Reply to answer in chat.",
             "Only your saved contacts can see it, and only after their phone has been within Bluetooth range of yours. Stories are not relayed through other phones. They must have saved you as a contact too.",
             "For photo stories both phones need Wi-Fi and Bluetooth on, and the file permissions given.",

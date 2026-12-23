@@ -32,6 +32,14 @@ class StoryEnvelopeTest {
     }
 
     @Test
+    fun colourTravelsWithTheStory() {
+        val s = Envelope.decode(Envelope.encodeStory(id, 1L, 0, null, "hi", 18)) as Envelope.Story
+        assertEquals(18, s.style)
+        assertNull(s.key)
+        assertEquals("hi", s.text)
+    }
+
+    @Test
     fun notesRoundTripAndShortInputIsRejected() {
         val n = Envelope.decode(Envelope.encodeStoryNote(Envelope.STORY_WANT, id)) as Envelope.StoryNote
         assertEquals(Envelope.STORY_WANT, n.kind)
