@@ -13,6 +13,7 @@ import java.io.File
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.onFocusChanged
@@ -20,6 +21,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -304,6 +306,7 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
     var reply by remember { mutableStateOf("") }
     var typing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
+    var showViews by remember { mutableStateOf(false) } // the list of who viewed; the story waits meanwhile
     LaunchedEffect(story.id) { repo.stories.markSeen(story.id) }
     val picture by produceState<ImageBitmap?>(null, story.path) {
         value = null
@@ -313,8 +316,8 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
         if (at.coerceIn(0, count - 1) >= count - 1) close() else at = at.coerceIn(0, count - 1) + 1
     }
     LaunchedEffect(story.id) { progress = 0f }
-    LaunchedEffect(story.id, held, typing, picture == null) {
-        if (held || typing || (story.photo && picture == null)) return@LaunchedEffect
+    LaunchedEffect(story.id, held, typing, showViews, picture == null) {
+        if (held || typing || showViews || (story.photo && picture == null)) return@LaunchedEffect
         while (progress < 1f) {
             delay(50)
             progress += 50f / STORY_SHOW_MS
@@ -363,10 +366,40 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                 Text(story.text, fontSize = 16.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.fillMaxWidth().padding(12.dp))
             }
             if (story.mine) {
-                val who = story.views.mapNotNull { names[it] }.joinToString()
-                Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (who.isEmpty()) "Not seen yet" else "Seen by $who", fontSize = 14.sp, color = Color.White)
-                    Text("Received by ${story.got.size}", fontSize = 12.sp, color = Color.White.copy(alpha = 0.75f))
+                Row(
+                    Modifier.fillMaxWidth().clickable { showViews = true }.padding(16.dp)
+                        .semantics { contentDescription = "${story.views.size} views" },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EyeIcon(Color.White)
+                    Spacer(Modifier.size(8.dp))
+                    Text("${story.views.size}", fontSize = 17.sp, color = Color.White)
+                    if (story.likes.isNotEmpty()) Text("   \u2665 ${story.likes.size}", fontSize = 17.sp, color = Color.White)
+                }
+                if (showViews) {
+                    BackHandler { showViews = false }
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(MaterialTheme.colorScheme.surface),
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Viewed by ${story.views.size}", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { showViews = false }) { Text("Close") }
+                        }
+                        LazyColumn(Modifier.fillMaxWidth()) {
+                            if (story.views.isEmpty()) {
+                                item { Text("No views yet", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp)) }
+                            }
+                            // those who liked it first
+                            items(story.views.toList().sortedByDescending { it in story.likes }) { id ->
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                                    Text(names[id] ?: "Removed contact", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                                    if (id in story.likes) Text("\u2665", fontSize = 17.sp, color = LIKE_RED)
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -378,6 +411,12 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.weight(1f).onFocusChanged { typing = it.isFocused },
                     )
+                    TextButton(onClick = { repo.stories.toggleLike(story.id) }) {
+                        Text(
+                            if (story.liked) "\u2665" else "\u2661", fontSize = 28.sp, color = if (story.liked) LIKE_RED else Color.White,
+                            modifier = Modifier.semantics { contentDescription = if (story.liked) "Unlike" else "Like" },
+                        )
+                    }
                     TextButton(
                         enabled = reply.isNotBlank(),
                         onClick = {
@@ -395,3 +434,22 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
 }
 
 private const val STORY_SHOW_MS = 5_000f
+private val LIKE_RED = Color(0xFFE53935)
+
+@Composable
+private fun EyeIcon(tint: Color) {
+    Canvas(Modifier.size(22.dp)) {
+        val u = size.width / 24f
+        val line = Stroke(width = 2f * u)
+        drawPath(
+            Path().apply {
+                moveTo(2f * u, 12f * u)
+                quadraticBezierTo(12f * u, 2f * u, 22f * u, 12f * u)
+                quadraticBezierTo(12f * u, 22f * u, 2f * u, 12f * u)
+                close()
+            },
+            tint, style = line,
+        )
+        drawCircle(tint, radius = 3f * u, center = Offset(12f * u, 12f * u))
+    }
+}

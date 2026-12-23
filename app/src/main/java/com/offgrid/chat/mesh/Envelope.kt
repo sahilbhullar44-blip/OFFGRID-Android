@@ -45,6 +45,8 @@ object Envelope {
     const val STORY_VIEW: Byte = 25
     const val STORY_WANT: Byte = 26
     const val STORY_DELETE: Byte = 27
+    const val STORY_LIKE: Byte = 28
+    const val STORY_UNLIKE: Byte = 29
     const val MAX_STORY_BYTES = 280
     const val MAX_QUOTE_BYTES = 60
     const val MAX_PERSON_NAME_BYTES = 96
@@ -338,7 +340,7 @@ object Envelope {
                     String(plain, start, plain.size - start, Charsets.UTF_8), flags ushr 1,
                 )
             }
-            STORY_GOT, STORY_VIEW, STORY_WANT, STORY_DELETE ->
+            STORY_GOT, STORY_VIEW, STORY_WANT, STORY_DELETE, STORY_LIKE, STORY_UNLIKE ->
                 if (plain.size != 1 + FILE_ID_SIZE) null else StoryNote(plain[0], plain.copyOfRange(1, plain.size))
             FILE_SHARE -> if (plain.size != 1 + FILE_ID_SIZE) null else FileShare(plain.copyOfRange(1, plain.size))
             FILE_HAVE -> if (plain.size != 1 + FILE_ID_SIZE) null else FileHave(plain.copyOfRange(1, plain.size))

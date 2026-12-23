@@ -39,6 +39,10 @@ data class Story(
     val views: Set<String> = emptySet(),
     /** Text stories: background colour, 0 for automatic. */
     val style: Int = 0,
+    /** Mine: contacts who liked it. */
+    val likes: Set<String> = emptySet(),
+    /** Incoming: I liked it. */
+    val liked: Boolean = false,
 ) {
     fun expired(now: Long = System.currentTimeMillis()) = now - ts >= LIFE_MS
 
@@ -169,6 +173,17 @@ class StoryCenter(
         }
     }
 
+    fun toggleLike(id: String) {
+        handler.post {
+            val s = find(id) ?: return@post
+            if (s.mine) return@post
+            val author = host.contacts().firstOrNull { it.idHex == s.authorId } ?: return@post
+            val like = !s.liked
+            change(id) { it.copy(liked = like) }
+            host.sendKept(author, Envelope.encodeStoryNote(if (like) Envelope.STORY_LIKE else Envelope.STORY_UNLIKE, Hex.decode(id)))
+        }
+    }
+
     /** Someone was blocked or removed: their stories go away. */
     fun dropAuthor(authorId: String) {
         handler.post { _stories.value.filter { !it.mine && it.authorId == authorId }.forEach { remove(it.id) } }
@@ -215,6 +230,10 @@ class StoryCenter(
         when (kind) {
             Envelope.STORY_GOT -> change(id) { it.copy(got = it.got + from.idHex) }
             Envelope.STORY_VIEW -> change(id) { it.copy(got = it.got + from.idHex, views = it.views + from.idHex) }
+            Envelope.STORY_LIKE -> change(id) {
+                it.copy(got = it.got + from.idHex, views = it.views + from.idHex, likes = it.likes + from.idHex)
+            }
+            Envelope.STORY_UNLIKE -> change(id) { it.copy(likes = it.likes - from.idHex) }
             Envelope.STORY_WANT -> {
                 if (!s.photo || !host.canTransfer() || !sealedFile(id).exists() || wanting.keys.any { it != id }) return
                 val first = wanting[id] == null
@@ -320,7 +339,8 @@ class StoryCenter(
             arr.put(
                 JSONObject().put("id", it.id).put("author", it.authorId).put("mine", it.mine).put("ts", it.ts)
                     .put("text", it.text).put("photo", it.photo).put("size", it.size).put("key", it.key ?: "")
-                    .put("path", it.path ?: "").put("seen", it.seen).put("style", it.style)
+                    .put("path", it.path ?: "").put("seen", it.seen).put("style", it.style).put("liked", it.liked)
+                    .put("likes", JSONArray(it.likes.toList()))
                     .put("got", JSONArray(it.got.toList())).put("views", JSONArray(it.views.toList())),
             )
         }
@@ -345,6 +365,7 @@ class StoryCenter(
                     o.getBoolean("photo"), o.getLong("size"), o.getString("key").ifEmpty { null },
                     o.getString("path").ifEmpty { null }, o.getBoolean("seen"),
                     set(o.getJSONArray("got")), set(o.getJSONArray("views")), o.optInt("style", 0),
+                    o.optJSONArray("likes")?.let { set(it) }.orEmpty(), o.optBoolean("liked"),
                 )
             }.filter { !it.expired() }
         }
