@@ -79,6 +79,7 @@ class MeshService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         com.offgrid.chat.data.FileLog.add("app", null, "background service (re)started")
         transport?.start()
+        com.offgrid.chat.ui.VideoJobs.resume(applicationContext, repo)
         return START_STICKY
     }
 

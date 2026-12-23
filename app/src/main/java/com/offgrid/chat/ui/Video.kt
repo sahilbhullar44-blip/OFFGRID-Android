@@ -51,6 +51,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -166,23 +167,85 @@ object VideoJobs {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val oneAtATime = Mutex()
     private val running = HashMap<Long, Job>()
-    private var nextId = 0L
+    private var nextId = System.currentTimeMillis()
     private val _jobs = MutableStateFlow<List<VideoJob>>(emptyList())
     val jobs: StateFlow<List<VideoJob>> = _jobs.asStateFlow()
 
     fun cancel(id: Long) {
+        cancelled.add(id)
         running[id]?.cancel()
     }
 
-    internal fun start(context: Context, repo: Repository, chatId: String, video: VideoInfo, q: Quality) {
+    private val cancelled = HashSet<Long>()
+
+    private fun prefs(context: Context) = context.getSharedPreferences("video_jobs", Context.MODE_PRIVATE)
+    private fun source(context: Context, id: Long) = File(File(context.filesDir, "video_jobs").apply { mkdirs() }, "$id.src")
+
+    /** tries|chat|shortSide|bitrate|size|width|height|name */
+    private fun save(context: Context, id: Long, chatId: String, video: VideoInfo, q: Quality, tries: Int) {
+        prefs(context).edit().putString("$id", listOf(tries, chatId, q.shortSide, q.bitrate, video.size, video.width, video.height, video.name).joinToString("|")).commit()
+    }
+
+    /** Videos that were not finished when the app was closed or stopped by the phone start again. Main thread. */
+    fun resume(context: Context, repo: Repository) {
         val app = context.applicationContext
-        val id = ++nextId
+        prefs(app).all.forEach { (key, value) ->
+            val id = key.toLongOrNull() ?: return@forEach
+            if (running.containsKey(id)) return@forEach
+            val f = (value as? String)?.split("|", limit = 8)
+            val src = source(app, id)
+            // a video that keeps crashing the app is given up after a few tries
+            if (f == null || f.size < 8 || !src.exists() || f[0].toInt() >= 5) {
+                prefs(app).edit().remove(key).commit()
+                src.delete()
+                return@forEach
+            }
+            FileLog.add("video", null, "carrying on with a video that was interrupted")
+            val video = VideoInfo(Uri.fromFile(src), f[7], f[4].toLong(), f[5].toInt(), f[6].toInt())
+            start(app, repo, f[1], video, Quality("", f[2].toInt(), f[3].toInt()), id, f[0].toInt() + 1)
+        }
+    }
+
+    /** Our own copy of the picked video, so the job no longer depends on the screen that picked it. */
+    private suspend fun keepCopy(context: Context, id: Long, video: VideoInfo): VideoInfo = withContext(Dispatchers.IO) {
+        val target = source(context, id)
+        if (video.uri == Uri.fromFile(target)) return@withContext video
+        if (context.filesDir.usableSpace < video.size * 2 + 100_000_000L) return@withContext video
+        try {
+            val input = context.contentResolver.openInputStream(video.uri) ?: return@withContext video
+            input.use { src ->
+                target.outputStream().use { dst ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        dst.write(buf, 0, n)
+                    }
+                }
+            }
+            VideoInfo(Uri.fromFile(target), video.name, video.size, video.width, video.height)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLog.add("video", null, "could not keep a copy, the app must stay open: $e")
+            target.delete()
+            video
+        }
+    }
+
+    internal fun start(context: Context, repo: Repository, chatId: String, picked: VideoInfo, q: Quality, resumed: Long? = null, tries: Int = 1) {
+        val app = context.applicationContext
+        val id = resumed ?: ++nextId
         _jobs.update { it + VideoJob(id, chatId, 0) }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val out = File(app.cacheDir, "small_${System.currentTimeMillis()}_$id.mp4")
             val lock = (app.getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "offgrid:video")
+            var video = picked
             try {
+                video = keepCopy(app, id, picked)
+                if (video.uri == Uri.fromFile(source(app, id))) save(app, id, chatId, video, q, tries)
                 oneAtATime.withLock {
                     lock.acquire(60 * 60_000L)
                     FileLog.add("video", null, "making a ${q.shortSide}p copy of a ${video.width}x${video.height} video, ${video.size} bytes")
@@ -197,17 +260,20 @@ object VideoJobs {
                     }
                     FileLog.add("video", null, "smaller copy ready: ${out.length()} bytes")
                     if (video.size > 0 && out.length() >= video.size) {
-                        sendPicked(app, repo, chatId, video.uri)
+                        sendPicked(app, repo, chatId, video.uri, video.name)
                     } else {
                         sendPicked(app, repo, chatId, Uri.fromFile(out), video.name.substringBeforeLast('.') + "_${q.shortSide}p.mp4")
                     }
                     notify(app, null, 0)
                 }
+                forget(app, id)
             } catch (e: CancellationException) {
+                if (id in cancelled) forget(app, id)
                 FileLog.add("video", null, "video cancelled")
                 notify(app, null, 0)
                 throw e
             } catch (e: Exception) {
+                forget(app, id)
                 FileLog.add("video", null, "could not make the smaller copy: $e")
                 notify(app, "Video was not sent. Open the chat and send the original.", -1)
                 Toast.makeText(app, "This phone could not shrink the video. You can send the original.", Toast.LENGTH_LONG).show()
@@ -220,6 +286,11 @@ object VideoJobs {
         }
         running[id] = job
         job.start()
+    }
+
+    private fun forget(context: Context, id: Long) {
+        prefs(context).edit().remove("$id").commit()
+        source(context, id).delete()
     }
 
     /** [text] null removes the notification; [percent] below zero shows the text without a progress bar. */

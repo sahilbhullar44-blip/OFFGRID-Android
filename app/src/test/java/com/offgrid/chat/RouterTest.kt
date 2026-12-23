@@ -391,15 +391,37 @@ class RouterTest {
     }
 
     @Test
-    fun aRelayHandsAMessageToALimitedNumberOfPhones() {
+    fun aRelayHandsAMessageToEveryPhoneItMeetsOnce() {
         val dm = packet(PacketType.DM, 5, alice, bob)
         router.store.put(dm)
-        for (i in 1..(Router.MAX_RELAY_HANDOFFS + 3)) {
+        for (i in 1..20) {
             host.peerList.add("p$i")
+            val h = hello(ByteArray(8) { (10 + i).toByte() })
+            router.onReceive("p$i", h.encode())
             router.onReceive("p$i", hello(ByteArray(8) { (10 + i).toByte() }).encode())
         }
         host.flush()
-        assertEquals(Router.MAX_RELAY_HANDOFFS, host.sent.count { it.second.type == PacketType.DM })
+        assertEquals(20, host.sent.count { it.second.type == PacketType.DM })
+    }
+
+    @Test
+    fun whatANeighbourSaysItHasIsNotSentToIt() {
+        host.peerList.add("p1")
+        val dm = packet(PacketType.DM, 5, alice, bob)
+        router.store.put(dm)
+        router.onReceive("p1", packet(PacketType.HAVE, 1, bob, Packet.ZERO_ID, dm.id).encode())
+        router.onReceive("p1", hello(bob).encode())
+        host.flush()
+        assertTrue(host.sentTo("p1", PacketType.DM).isEmpty())
+    }
+
+    @Test
+    fun aNewNeighbourIsToldEverythingWeHoldOnce() {
+        repeat(90) { router.store.put(packet(PacketType.DM, 5, alice, bob)) }
+        router.onPeerConnected("p1")
+        assertEquals(3, host.sentTo("p1", PacketType.HAVE).size)
+        router.onPeerConnected("p1")
+        assertEquals(3, host.sentTo("p1", PacketType.HAVE).size)
     }
 
     @Test

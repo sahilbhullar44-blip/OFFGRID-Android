@@ -8,7 +8,9 @@ enum class PacketType(val code: Int) {
     SOS(2),
     ACK(3),
     HELLO(4),
-    INTRO(5);
+    INTRO(5),
+    /** Link-local: the ids of messages this phone already holds, so the neighbour does not send them again. */
+    HAVE(6);
 
     companion object {
         fun from(code: Int): PacketType? = values().firstOrNull { it.code == code }

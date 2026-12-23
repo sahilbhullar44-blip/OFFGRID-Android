@@ -66,10 +66,8 @@ class Router(
     }
     // link -> who is on the other end (from its INTRO), so a message can be handed straight to its receiver
     private val peerIds = HashMap<String, ByteArray>()
-    // relayed message id -> phones we already handed it to (a relay passes each message to a limited number of new phones)
-    private val handed = object : LinkedHashMap<String, MutableSet<String>>(256, 0.75f, false) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?): Boolean = size > MAX_SEEN
-    }
+    // link -> ids we already told that neighbour we hold
+    private val announced = HashMap<String, MutableSet<String>>()
     private val buckets = HashMap<String, Bucket>()
     private val counts = LinkedHashMap<String, Int>()
     private var lastSummary = 0L
@@ -121,6 +119,10 @@ class Router(
         }
         if (packet.type == PacketType.HELLO) {
             handleHello(peer, packet)
+            return
+        }
+        if (packet.type == PacketType.HAVE) {
+            handleHave(peer, packet)
             return
         }
         if (packet.type == PacketType.INTRO) {
@@ -189,13 +191,14 @@ class Router(
                     }
                 }
             }
-            PacketType.HELLO, PacketType.INTRO -> Unit
+            PacketType.HELLO, PacketType.INTRO, PacketType.HAVE -> Unit
         }
     }
 
     /** A new link came up: tell the neighbour what we are carrying so it can send what we lack. */
     @Synchronized
     fun onPeerConnected(peer: String) {
+        sendHave(peer)
         val ids = store.snapshot().takeLast(MAX_HELLO_IDS).map { it.packet.id }
         val payload = ByteArray(ids.size * Packet.ID_SIZE)
         ids.forEachIndexed { i, id -> System.arraycopy(id, 0, payload, i * Packet.ID_SIZE, Packet.ID_SIZE) }
@@ -203,6 +206,27 @@ class Router(
         host.sendTo(peer, hello.encode())
         val intro = Packet(PacketType.INTRO, 1, randomId(), myId, Packet.ZERO_ID, clock(), host.introPayload())
         host.sendTo(peer, intro.encode())
+    }
+
+    /** Everything we hold that this neighbour has not been told about yet, in small packets. */
+    private fun sendHave(peer: String) {
+        val told = announced.getOrPut(peer) { HashSet() }
+        val fresh = store.snapshot().filter { it.packet.idHex !in told }
+        fresh.chunked(MAX_HELLO_IDS).forEach { part ->
+            val payload = ByteArray(part.size * Packet.ID_SIZE)
+            part.forEachIndexed { i, s -> System.arraycopy(s.packet.id, 0, payload, i * Packet.ID_SIZE, Packet.ID_SIZE) }
+            host.sendTo(peer, Packet(PacketType.HAVE, 1, randomId(), myId, Packet.ZERO_ID, clock(), payload).encode())
+            part.forEach { told.add(it.packet.idHex) }
+        }
+    }
+
+    private fun handleHave(peer: String, have: Packet) {
+        var offset = 0
+        while (offset + Packet.ID_SIZE <= have.payload.size) {
+            val id = Hex.encode(have.payload.copyOfRange(offset, offset + Packet.ID_SIZE))
+            offset += Packet.ID_SIZE
+            if (seen[id] != null || store.contains(id)) seen.getOrPut(id) { HashSet() }.add(peer)
+        }
     }
 
     /** Tell every current neighbour what we carry, so they send us anything we are missing. */
@@ -215,6 +239,8 @@ class Router(
     fun onPeerDisconnected(peer: String) {
         peerIds.remove(peer)
         buckets.remove("$peer#msg")
+        buckets.remove("$peer#have")
+        announced.remove(peer)
         buckets.remove("$peer#sos")
     }
 
@@ -230,10 +256,8 @@ class Router(
         // or gave us itself, it already has: never send it back. Anything else is sent at most once per few minutes.
         theirs.forEach { seen[it]?.add(peer) }
         val now = clock()
-        val peerId = peerIds[peer]
         var skipped = 0
         var theyHave = 0
-        var capped = 0
         // messages addressed to this very phone go first, always, whatever was sent before
         val first = pendingForRecipient(peer, now, theirs)
         val firstIds = first.map { it.packet.idHex }.toHashSet()
@@ -252,21 +276,13 @@ class Router(
                 if (recent) skipped++
                 !recent
             }
-            .filter {
-                val ok = handoffOk(it.packet, peer, peerId)
-                if (!ok) capped++
-                ok
-            }
         // newest pending messages first in line, SOS always on top
         val rest = (candidates.filter { it.packet.type != PacketType.SOS } + candidates.filter { it.packet.type == PacketType.SOS })
             .takeLast(MAX_SYNC_SEND)
             .sortedByDescending { it.packet.type == PacketType.SOS }
-        rest.forEach {
-            syncSent[peer + "|" + it.packet.idHex] = now
-            markHanded(it.packet, peer)
-        }
+        rest.forEach { syncSent[peer + "|" + it.packet.idHex] = now }
         val missing = first + rest
-        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${missing.size} (${first.size} for this phone itself), they already have $theyHave, skipped $skipped sent recently, $capped held back (already passed to enough phones)")
+        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${missing.size} (${first.size} for this phone itself), they already have $theyHave, skipped $skipped sent recently")
         missing.forEachIndexed { i, stored ->
             host.postDelayed(i * SYNC_SPACING_MS) { host.sendTo(peer, stored.packet.encode()) }
         }
@@ -297,24 +313,14 @@ class Router(
         }
     }
 
-    private fun handoffOk(p: Packet, peer: String, peerId: ByteArray?): Boolean {
-        if (p.type != PacketType.DM || p.sender.contentEquals(myId)) return true
-        if (peerId != null && p.recipient.contentEquals(peerId)) return true
-        val set = handed[p.idHex] ?: return true
-        return peer in set || set.size < MAX_RELAY_HANDOFFS
-    }
-
-    private fun markHanded(p: Packet, peer: String) {
-        if (p.type != PacketType.DM || p.sender.contentEquals(myId)) return
-        handed.getOrPut(p.idHex) { HashSet() }.add(peer)
-    }
-
     private fun relay(packet: Packet) {
         if (packet.ttl <= 1) return
         val next = packet.withTtl(packet.ttl - 1)
         // Delivery confirmations are passed on once, not kept: a kept ACK only clutters every later sync.
         if (packet.type != PacketType.ACK) store.put(next)
-        val delay = JITTER_MIN_MS + random.nextInt(JITTER_RANGE_MS)
+        // In a crowd wait longer and more randomly: copies from other phones arrive first, and whoever we heard it
+        // from is then left out. This calms a flood without limiting how far or to how many a message goes.
+        val delay = JITTER_MIN_MS + random.nextInt(JITTER_RANGE_MS + CROWD_JITTER_MS * host.peers().size)
         host.postDelayed(delay.toLong()) { forward(next) }
     }
 
@@ -330,10 +336,8 @@ class Router(
             var list = host.peers().filter { it !in heard }
             if (packet.type == PacketType.DM) {
                 val direct = list.filter { peerIds[it]?.contentEquals(packet.recipient) == true }
-                // the receiver is right here: give it to them only. In a crowd, a few random phones are enough.
+                // the receiver is right here: give it to them only
                 if (direct.isNotEmpty()) list = direct
-                else if (list.size > MAX_FANOUT) list = list.shuffled(random).take(MAX_FANOUT)
-                list.forEach { markHanded(packet, it) }
             }
             list
         }
@@ -378,9 +382,10 @@ class Router(
 
     private fun allow(peer: String, type: PacketType): Boolean {
         val sos = type == PacketType.SOS
-        val key = peer + if (sos) "#sos" else "#msg"
+        val have = type == PacketType.HAVE
+        val key = peer + if (sos) "#sos" else if (have) "#have" else "#msg"
         val bucket = buckets.getOrPut(key) {
-            if (sos) Bucket(10.0, 0.2 / 1000.0) else Bucket(80.0, 1.5 / 1000.0)
+            if (sos) Bucket(10.0, 0.2 / 1000.0) else if (have) Bucket(80.0, 2.0 / 1000.0) else Bucket(80.0, 1.5 / 1000.0)
         }
         return bucket.take(clock())
     }
@@ -400,8 +405,7 @@ class Router(
         const val JITTER_RANGE_MS = 130
         const val ACK_TTL = 7
         const val ACK_TAG_SIZE = 8
-        const val MAX_FANOUT = 6
-        const val MAX_RELAY_HANDOFFS = 8
+        const val CROWD_JITTER_MS = 40
         const val MAX_PUSH = 25
         const val PUSH_DEBOUNCE_MS = 10_000L
     }
