@@ -2270,8 +2270,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val MAX_PINNED = 3
         const val MAX_TEXT_BYTES = 160
         const val MAX_SOS_TEXT_BYTES = 120
-        const val TTL_DM = 7
-        const val TTL_SOS = 10
+        const val TTL_DM = 255 // the largest the one-byte field holds: no practical hop limit
+        const val TTL_SOS = 255
         const val MAX_ALERTS = 30
         const val MAX_GROUPS = 30
         const val CHANGE_WINDOW_MS = 24L * 60 * 60 * 1000

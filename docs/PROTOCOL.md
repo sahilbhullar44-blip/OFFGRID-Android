@@ -36,7 +36,7 @@ Types: `1` DM, `2` SOS, `3` ACK, `4` HELLO, `5` INTRO.
 ## Relay rules
 
 1. Drop a packet whose id was already seen (cache of 4096 ids). Remember which neighbours sent it.
-2. DM for me: decrypt, show, send an ACK (TTL 7). Do not relay.
+2. DM for me: decrypt, show, send an ACK (TTL 255). Do not relay.
 3. Anything else with TTL > 1: store it, wait a random 20–150 ms, then send it with TTL − 1 to every neighbour
    that did not already send it to us.
 4. SOS is also shown to the user, then relayed like the rest.

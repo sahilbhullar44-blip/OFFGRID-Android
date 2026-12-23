@@ -3144,7 +3144,7 @@ private val guideTopics = listOf(
         "What OFFGRID is",
         listOf(
             "OFFGRID sends messages between phones over Bluetooth, and files over Wi-Fi Direct. No internet or SIM is needed.",
-            "Every phone that runs the app also passes messages on for others, so a message can hop across several phones to reach someone out of your direct range.",
+            "Every phone that runs the app also passes messages on for others, so a message can hop across any number of phones to reach someone out of your direct range.",
             "Messages are end-to-end encrypted. Only you and the person you write to can read them.",
         ),
     ),

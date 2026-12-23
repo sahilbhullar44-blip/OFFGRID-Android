@@ -21,7 +21,7 @@ even travel with someone who walks past.
 | | |
 |---|---|
 | Direct range | about 30–100 m per hop (Bluetooth LE) |
-| Beyond that | messages hop through other phones that run OFFGRID, up to 7 hops (SOS: 10) |
+| Beyond that | messages hop through other phones that run OFFGRID, with no practical hop limit (the one-byte counter starts at 255) |
 | Far away | only when phones carrying the message move between areas, or you add relay hardware |
 | Phones without the app | cannot help. Every relay must have OFFGRID installed |
 | Calls | not in this version. Chat and SOS only |

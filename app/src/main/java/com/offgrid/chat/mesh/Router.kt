@@ -393,7 +393,7 @@ class Router(
     private fun randomId(): ByteArray = ByteArray(Packet.ID_SIZE).also { random.nextBytes(it) }
 
     companion object {
-        const val MAX_SEEN = 4096
+        const val MAX_SEEN = 20_000 // long memory, so a message cannot go round in circles
         const val MAX_HELLO_IDS = 40
         const val MAX_SYNC_SEND = 25
         const val SYNC_RESEND_MS = 5 * 60_000L
@@ -403,7 +403,7 @@ class Router(
         const val SUMMARY_MS = 10_000L
         const val JITTER_MIN_MS = 20
         const val JITTER_RANGE_MS = 130
-        const val ACK_TTL = 7
+        const val ACK_TTL = 255
         const val ACK_TAG_SIZE = 8
         const val CROWD_JITTER_MS = 40
         const val MAX_PUSH = 25
