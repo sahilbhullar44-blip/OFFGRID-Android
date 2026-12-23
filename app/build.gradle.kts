@@ -80,6 +80,13 @@ dependencies {
     // File transfer between nearby phones
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
 
+    // Video: shrink before sending, and play inside the app. All on the phone, no internet.
+    implementation("androidx.media3:media3-transformer:1.8.0")
+    implementation("androidx.media3:media3-effect:1.8.0")
+    implementation("androidx.media3:media3-common:1.8.0")
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 

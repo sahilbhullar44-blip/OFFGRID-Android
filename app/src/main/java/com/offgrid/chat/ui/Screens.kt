@@ -1386,13 +1386,9 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     val toastContext = LocalContext.current
     val withWifiPermission = rememberNearbyWifiPermission()
     val fileScope = rememberCoroutineScope()
+    val sendPicked = rememberFileSender(repo, contactId)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            fileScope.launch {
-                val error = withContext(Dispatchers.IO) { repo.sendFile(contactId, uri) }
-                if (error != null) Toast.makeText(toastContext, error, Toast.LENGTH_LONG).show()
-            }
-        }
+        if (uri != null) sendPicked(uri)
     }
     var confirmRemove by remember { mutableStateOf(false) }
     val blockedMap by repo.blocked.collectAsState()
@@ -1662,13 +1658,9 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     val withWifiPermission = rememberNearbyWifiPermission()
     val fileScope = rememberCoroutineScope()
     val fileInfo by repo.fileInfo.collectAsState()
+    val sendPicked = rememberFileSender(repo, chatId)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            fileScope.launch {
-                val error = withContext(Dispatchers.IO) { repo.sendFile(chatId, uri) }
-                if (error != null) Toast.makeText(toastContext, error, Toast.LENGTH_LONG).show()
-            }
-        }
+        if (uri != null) sendPicked(uri)
     }
     var confirmRemove by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
@@ -2393,6 +2385,10 @@ private fun openReceivedFile(context: android.content.Context, msg: Msg) {
     }
     val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    if (mime.startsWith("video/")) {
+        context.startActivity(Intent(context, VideoPlayerActivity::class.java).putExtra(VideoPlayerActivity.EXTRA_PATH, path))
+        return
+    }
     val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     try {
         context.startActivity(Intent.createChooser(view, "Open with"))
@@ -3247,6 +3243,7 @@ private val guideTopics = listOf(
         "Send files",
         listOf(
             "In any chat tap the paperclip, then pick a photo, video, PDF or any file. There is no size limit.",
+            "For a video larger than 720p you can choose: 720p (small and fast), 1080p HD, or Original. The smaller copy is made on your phone, without internet, and plays on more phones. Keep the screen open while it is being made. Open plays a video inside the app, with seek and speed.",
             "The first time, allow the nearby permissions. Turn on Wi-Fi and Bluetooth (and Location on older phones). Wi-Fi does not need to be connected to a network. If something is off, the app tells you and opens the right settings page. When you come back, it carries on.",
             "One-to-one chat: the other person sees the file and taps Accept. Group chat: it reaches every member by itself, so they only need to open it. A member whose Wi-Fi, Bluetooth or permissions are off sees an Accept button instead.",
             "One-to-one: a radar screen shows the progress. It says Connecting while the phones find each other, then the percentage as soon as they are connected. A line under it says which radio is used: Wi-Fi is fast, Bluetooth is slower. Files go through Google Nearby, which picks the radio by itself and prefers Wi-Fi; keep Wi-Fi on and allow Nearby Wi-Fi devices so it can. Tap Hide to keep chatting, it carries on in the background. Cancel (it asks you to confirm, so a stray tap does not stop a big file) stops it on both phones.",
