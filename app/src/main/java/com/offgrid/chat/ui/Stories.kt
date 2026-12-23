@@ -65,6 +65,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.offgrid.chat.data.Repository
 import com.offgrid.chat.data.Story
+import com.offgrid.chat.data.StoryCenter
 import com.offgrid.chat.mesh.Envelope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -84,11 +85,14 @@ fun StoriesScreen(repo: Repository) {
     val names = remember(contacts) { contacts.associate { it.idHex to it.name } }
     var writing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
-    var photo by remember { mutableStateOf<android.net.Uri?>(null) }
+    var photos by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     var caption by remember { mutableStateOf("") }
     var viewing by remember { mutableStateOf<String?>(null) } // author id
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> photo = uri }
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.size > StoryCenter.MAX_PER_PERSON) say("Only the first ${StoryCenter.MAX_PER_PERSON} photos are taken")
+        photos = uris.take(StoryCenter.MAX_PER_PERSON)
+    }
 
     val live = all.filter { !it.expired() }.sortedBy { it.ts }
     val mine = live.filter { it.mine }
@@ -168,30 +172,33 @@ fun StoriesScreen(repo: Repository) {
         )
     }
 
-    photo?.let { uri ->
+    if (photos.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = { photo = null },
-            title = { Text("Photo story") },
+            onDismissRequest = { photos = emptyList() },
+            title = { Text(if (photos.size == 1) "Photo story" else "${photos.size} photo stories") },
             text = {
                 TextField(
                     value = caption,
                     onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= Envelope.MAX_STORY_BYTES) caption = it },
-                    placeholder = { Text("Caption (optional)") },
+                    placeholder = { Text(if (photos.size == 1) "Caption (optional)" else "Caption for the first photo (optional)") },
                     colors = fieldColors(),
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
+                    val chosen = photos
                     val words = caption
-                    photo = null
+                    photos = emptyList()
                     caption = ""
                     scope.launch {
-                        val error = withContext(Dispatchers.IO) { repo.stories.postPhoto(uri, words) }
-                        say(error ?: "Story shared")
+                        val failed = withContext(Dispatchers.IO) {
+                            chosen.withIndex().count { (n, uri) -> repo.stories.postPhoto(uri, if (n == 0) words else "") != null }
+                        }
+                        say(if (failed == 0) "Story shared" else "$failed photo(s) could not be added")
                     }
                 }) { Text("Share") }
             },
-            dismissButton = { TextButton(onClick = { photo = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { photos = emptyList() }) { Text("Cancel") } },
         )
     }
 

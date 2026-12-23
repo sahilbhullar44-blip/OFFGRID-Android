@@ -188,7 +188,7 @@ class StoryCenter(
         if (s.mine || s.authorId != from.idHex) return
         if (!s.photo || s.path != null) {
             host.sendNow(from, Envelope.encodeStoryNote(Envelope.STORY_GOT, body.storyId))
-        } else if (host.canTransfer()) {
+        } else if (host.canTransfer() && (fetching.isEmpty() || id in fetching)) {
             host.sendNow(from, Envelope.encodeStoryNote(Envelope.STORY_WANT, body.storyId))
             if (id !in fetching) {
                 val giveUp = Runnable {
@@ -214,7 +214,7 @@ class StoryCenter(
             Envelope.STORY_GOT -> change(id) { it.copy(got = it.got + from.idHex) }
             Envelope.STORY_VIEW -> change(id) { it.copy(got = it.got + from.idHex, views = it.views + from.idHex) }
             Envelope.STORY_WANT -> {
-                if (!s.photo || !host.canTransfer() || !sealedFile(id).exists()) return
+                if (!s.photo || !host.canTransfer() || !sealedFile(id).exists() || wanting.keys.any { it != id }) return
                 val first = wanting[id] == null
                 wanting.getOrPut(id) { HashSet() }.add(from.idHex)
                 if (first) {
@@ -243,6 +243,8 @@ class StoryCenter(
             serving.remove(id)
             wanting.remove(id)
             host.stopServing(id)
+            // offer the next photo straight away instead of waiting for the next round
+            if (ms > 0) tick()
         }
         serving[id] = stop
         handler.postDelayed(stop, ms)
