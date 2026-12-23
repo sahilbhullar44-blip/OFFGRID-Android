@@ -109,15 +109,14 @@ fun StoriesScreen(repo: Repository, onFullScreen: (Boolean) -> Unit) {
 
     val live = all.filter { !it.expired() }.sortedBy { it.ts }
     val mine = live.filter { it.mine }
-    // a photo that has not arrived yet is not shown until the picture is here
-    val others = live.filter { !it.mine && it.authorId in names && (!it.photo || it.path != null) }
+    val others = live.filter { !it.mine && it.authorId in names }
         .groupBy { it.authorId }.entries.sortedByDescending { e -> e.value.last().ts }
 
     val recent = others.filter { e -> e.value.any { !it.seen } }
     val viewed = others.filter { e -> e.value.all { it.seen } }
 
     // Full screens are drawn in place of the list (not as dialogs), so nothing ends up below the edge of the phone.
-    val watching = viewing?.let { author -> live.filter { it.authorId == author && (!it.photo || it.path != null) } }
+    val watching = viewing?.let { author -> live.filter { it.authorId == author } }
     if (watching != null) {
         if (watching.isEmpty()) {
             viewing = null
@@ -307,7 +306,8 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
     var typing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
     var showViews by remember { mutableStateOf(false) } // the list of who viewed; the story waits meanwhile
-    LaunchedEffect(story.id) { repo.stories.markSeen(story.id) }
+    // a photo counts as viewed once it can actually be seen
+    LaunchedEffect(story.id, story.path) { if (!story.photo || story.path != null) repo.stories.markSeen(story.id) }
     val picture by produceState<ImageBitmap?>(null, story.path) {
         value = null
         value = withContext(Dispatchers.IO) { story.path?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
@@ -357,7 +357,15 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                 contentAlignment = Alignment.Center,
             ) {
                 if (story.photo) {
-                    picture?.let { Image(it, contentDescription = story.text, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+                    val shown = picture
+                    if (shown != null) {
+                        Image(shown, contentDescription = story.text, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Text(
+                            "Getting the photo\u2026\nKeep the phones close, with Wi-Fi on in both.",
+                            fontSize = 15.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.padding(24.dp),
+                        )
+                    }
                 } else {
                     Text(story.text, fontSize = 28.sp, lineHeight = 36.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.padding(24.dp))
                 }

@@ -107,7 +107,8 @@ class StoryCenter(
         val near = host.nearbyIds()
         val blocked = host.blocked()
         val targets = host.contacts().filter { it.idHex in near && it.idHex !in blocked }
-        _stories.value.filter { it.mine }.forEach { s ->
+        // newest first, so what was just shared is not stuck behind older photos
+        _stories.value.filter { it.mine }.sortedByDescending { it.ts }.forEach { s ->
             val plain = Envelope.encodeStory(Hex.decode(s.id), s.ts, s.size, s.key?.let { Hex.decode(it) }, s.text, s.style)
             targets.filter { it.idHex !in s.got }.forEach { host.sendNow(it, plain) }
         }
@@ -201,6 +202,7 @@ class StoryCenter(
         if (s == null) {
             s = Story(id, from.idHex, mine = false, ts = ts, text = body.text, photo = body.key != null, size = body.size, key = body.key?.let { Hex.encode(it) }, style = body.style)
             add(s)
+            FileLog.add("story", id, "new story from ${from.idHex.take(6)}, photo=${s.photo}, can fetch now=${host.canTransfer()}")
         }
         if (s.mine || s.authorId != from.idHex) return
         if (!s.photo || s.path != null) {
@@ -214,6 +216,7 @@ class StoryCenter(
                 }
                 fetching[id] = giveUp
                 handler.postDelayed(giveUp, FETCH_MS)
+                FileLog.add("story", id, "asking for the photo")
                 host.fetch(id, partFile(id), s.size + Crypto.SEAL_OVERHEAD)
             }
         }
@@ -284,11 +287,13 @@ class StoryCenter(
         if (s == null || plain == null) return
         pictureFile(id).writeBytes(plain)
         change(id) { it.copy(path = pictureFile(id).absolutePath) }
+        FileLog.add("story", id, "photo is here")
         val author = host.contacts().firstOrNull { it.idHex == s.authorId } ?: return
         host.sendNow(author, Envelope.encodeStoryNote(Envelope.STORY_GOT, Hex.decode(id)))
     }
 
     fun onFailed(id: String) {
+        FileLog.add("story", id, "photo transfer failed, will ask again")
         fetching.remove(id)?.let { handler.removeCallbacks(it) }
     }
 
@@ -415,7 +420,7 @@ class StoryCenter(
         const val MAX_PHOTO_BYTES = 3_000_000L
         const val MAX_PER_PERSON = 10
         const val TICK_MS = 10_000L
-        const val FETCH_MS = 60_000L
+        const val FETCH_MS = 30_000L
         const val SERVE_MS = 60_000L
     }
 }

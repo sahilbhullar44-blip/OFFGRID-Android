@@ -542,7 +542,7 @@ private fun Shell(repo: Repository) {
                 val totalUnread = allMessages.entries.sumOf { (id, list) -> unreadCount(list, readTimes[id] ?: 0L) }
                 TabButton("Chats", screen is Screen.Chats, Modifier.weight(1f), badge = totalUnread) { tab(Screen.Chats) }
                 val storyList by repo.stories.stories.collectAsState()
-                val newStories = storyList.filter { !it.mine && !it.seen && (!it.photo || it.path != null) }.map { it.authorId }.toSet().size
+                val newStories = storyList.filter { !it.mine && !it.seen }.map { it.authorId }.toSet().size
                 TabButton("Stories", screen is Screen.Stories, Modifier.weight(1f), badge = newStories) { tab(Screen.Stories) }
                 TabButton("Me", screen is Screen.Me, Modifier.weight(1f)) { tab(Screen.Me) }
                 TabButton("Settings", screen is Screen.Settings, Modifier.weight(1f)) { tab(Screen.Settings) }
