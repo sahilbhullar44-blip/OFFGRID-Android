@@ -76,6 +76,8 @@ class StoryCenter(
         fun stopServing(fileId: String)
         fun fetch(fileId: String, part: File, expected: Long)
         fun stopFetching(fileId: String)
+        /** No file or photo is moving or waiting to. */
+        fun transferIdle(): Boolean
     }
 
     private val index = File(dir, "stories.json")
@@ -86,6 +88,7 @@ class StoryCenter(
     private val fetching = HashMap<String, Runnable>() // story id -> give up
     private val wanting = HashMap<String, HashSet<String>>() // my story id -> contacts fetching the photo
     private val serving = HashMap<String, Runnable>() // my story id -> stop
+    private val offered = HashMap<String, Long>() // "story|contact" -> when it was last offered
 
     init {
         handler.post(object : Runnable {
@@ -110,7 +113,11 @@ class StoryCenter(
         // newest first, so what was just shared is not stuck behind older photos
         _stories.value.filter { it.mine }.sortedByDescending { it.ts }.forEach { s ->
             val plain = Envelope.encodeStory(Hex.decode(s.id), s.ts, s.size, s.key?.let { Hex.decode(it) }, s.text, s.style)
-            targets.filter { it.idHex !in s.got }.forEach { host.sendNow(it, plain) }
+            // not every round: repeating it too often crowds out chat messages on the radio
+            targets.filter { it.idHex !in s.got && now - (offered["${s.id}|${it.idHex}"] ?: 0L) >= OFFER_AGAIN_MS }.forEach {
+                offered["${s.id}|${it.idHex}"] = now
+                host.sendNow(it, plain)
+            }
         }
     }
 
@@ -207,19 +214,30 @@ class StoryCenter(
         if (s.mine || s.authorId != from.idHex) return
         if (!s.photo || s.path != null) {
             host.sendNow(from, Envelope.encodeStoryNote(Envelope.STORY_GOT, body.storyId))
-        } else if (host.canTransfer() && (fetching.isEmpty() || id in fetching)) {
+        // one photo at a time, and never ahead of a file the person is sending or receiving
+        } else if (host.canTransfer() && (id in fetching || (fetching.isEmpty() && host.transferIdle()))) {
             host.sendNow(from, Envelope.encodeStoryNote(Envelope.STORY_WANT, body.storyId))
             if (id !in fetching) {
-                val giveUp = Runnable {
-                    fetching.remove(id)
-                    host.stopFetching(id)
-                }
-                fetching[id] = giveUp
-                handler.postDelayed(giveUp, FETCH_MS)
+                giveUpLater(id)
                 FileLog.add("story", id, "asking for the photo")
                 host.fetch(id, partFile(id), s.size + Crypto.SEAL_OVERHEAD)
             }
         }
+    }
+
+    private fun giveUpLater(id: String) {
+        fetching.remove(id)?.let { handler.removeCallbacks(it) }
+        val giveUp = Runnable {
+            fetching.remove(id)
+            host.stopFetching(id)
+        }
+        fetching[id] = giveUp
+        handler.postDelayed(giveUp, FETCH_MS)
+    }
+
+    /** Bytes of a story photo are arriving: do not give up on it. */
+    fun onProgress(id: String) {
+        if (id in fetching) giveUpLater(id)
     }
 
     fun onNote(from: Contact, kind: Byte, storyId: ByteArray) {
@@ -239,14 +257,28 @@ class StoryCenter(
             Envelope.STORY_UNLIKE -> change(id) { it.copy(likes = it.likes - from.idHex) }
             Envelope.STORY_WANT -> {
                 if (!s.photo || !host.canTransfer() || !sealedFile(id).exists() || wanting.keys.any { it != id }) return
+                // A phone fetches one photo at a time, so asking for this one means it gave up on any other.
+                wanting.keys.filter { it != id }.forEach { other ->
+                    val who = wanting[other] ?: return@forEach
+                    who.remove(from.idHex)
+                    if (who.isEmpty()) stopServingNow(other)
+                }
+                if (wanting.keys.any { it != id }) return // someone else is still getting another photo
                 val first = wanting[id] == null
                 wanting.getOrPut(id) { HashSet() }.add(from.idHex)
                 if (first) {
+                    FileLog.add("story", id, "offering the photo to ${from.idHex.take(6)}")
                     host.serve(id, sealedFile(id))
-                    stopServingAfter(id, SERVE_MS)
                 }
+                stopServingAfter(id, SERVE_MS)
             }
         }
+    }
+
+    private fun stopServingNow(id: String) {
+        serving.remove(id)?.let { handler.removeCallbacks(it) }
+        wanting.remove(id)
+        host.stopServing(id)
     }
 
     // ---- photo transfer (engine thread unless said)
@@ -255,7 +287,10 @@ class StoryCenter(
     fun owns(fileId: String) = _stories.value.any { it.id == fileId }
 
     fun onMemberSent(id: String, memberId: String) {
+        FileLog.add("story", id, "photo delivered to ${memberId.take(6)}")
         change(id) { it.copy(got = it.got + memberId) }
+        // that phone is free now: the next round offers it the rest without waiting
+        offered.keys.removeAll { it.endsWith("|$memberId") }
         val set = wanting[id] ?: return
         set.remove(memberId)
         if (set.isEmpty()) stopServingAfter(id, 2_000L)
@@ -421,6 +456,7 @@ class StoryCenter(
         const val MAX_PER_PERSON = 10
         const val TICK_MS = 10_000L
         const val FETCH_MS = 30_000L
-        const val SERVE_MS = 60_000L
+        const val SERVE_MS = 45_000L
+        const val OFFER_AGAIN_MS = 30_000L
     }
 }

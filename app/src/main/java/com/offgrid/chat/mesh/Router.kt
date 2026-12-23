@@ -151,9 +151,11 @@ class Router(
             PacketType.DM -> {
                 if (forMe) {
                     val read = host.onDirectMessage(packet)
-                    com.offgrid.chat.data.FileLog.add("msg", key, "received a message for me from ${peer.takeLast(5)}, read=$read, ttl ${packet.ttl}")
+                    // ttl 1 is a passing note (typing, seen, story offer): nobody keeps it, so nothing to confirm
+                    val kept = packet.ttl > 1
+                    if (kept) com.offgrid.chat.data.FileLog.add("msg", key, "received a message for me from ${peer.takeLast(5)}, read=$read, ttl ${packet.ttl}")
                     if (read) {
-                        sendAck(packet)
+                        if (kept) sendAck(packet)
                     } else {
                         // Could not read it yet (for example the sender is not a contact yet).
                         // Forget it, so a later resend can still be accepted.

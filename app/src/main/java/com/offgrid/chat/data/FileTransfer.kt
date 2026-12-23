@@ -155,7 +155,9 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
     // Nearby Connections handles one transfer at a time per phone cleanly (a second advertise or discover at the same
     // time fails, and stopping one stops all). So files go one after the other; the next starts when this one ends.
-    private var running: String? = null
+    @Volatile private var running: String? = null
+    /** Nothing is being sent or received. */
+    val idle: Boolean get() = running == null
     private val queue = ArrayDeque<Pair<String, () -> Unit>>()
 
     private fun startOrQueue(fileId: String, block: () -> Unit) {

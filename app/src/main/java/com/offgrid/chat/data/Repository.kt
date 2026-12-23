@@ -613,6 +613,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 override fun sendNow(contact: Contact, plain: ByteArray) = sendEphemeralTo(contact, plain)
                 override fun sendKept(contact: Contact, plain: ByteArray) = sendEncrypted(GroupMember(contact.idHex, contact.pub), plain)
                 override fun canTransfer() = canReceiveFilesNow()
+                override fun transferIdle() = fileTransfer.idle
                 override fun serve(fileId: String, encrypted: File) {
                     mainHandler.post { fileTransfer.sendMulti(fileId, encrypted) }
                 }
@@ -647,6 +648,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
 
         override fun onProgress(fileId: String, percent: Int) {
+            handler.post { if (stories.owns(fileId)) stories.onProgress(fileId) }
             _fileProgress.update { it + (fileId to percent) }
         }
 
