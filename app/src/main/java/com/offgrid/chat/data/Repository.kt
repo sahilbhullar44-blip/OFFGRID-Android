@@ -266,6 +266,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     fun removeContact(idHex: String) {
+        stories.dropAuthor(idHex)
         _contacts.update { list -> list.filter { it.idHex != idHex } }
         dropFilesOf(idHex)
         _messages.update { it - idHex }
@@ -599,7 +600,35 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     // ------------------------------------------------------------ files
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val fileTransfer = FileTransfer(app, object : FileTransfer.Listener {
+
+    /** Stories: saved contacts only, straight from phone to phone. */
+    val stories: StoryCenter by lazy {
+        StoryCenter(
+            app, handler, File(app.filesDir, "data"),
+            object : StoryCenter.Host {
+                override val myId: String get() = identity.idHex
+                override fun contacts() = _contacts.value
+                override fun blocked() = _blocked.value.keys
+                override fun nearbyIds() = _nearby.value.map { it.idHex }.toSet()
+                override fun sendNow(contact: Contact, plain: ByteArray) = sendEphemeralTo(contact, plain)
+                override fun sendKept(contact: Contact, plain: ByteArray) = sendEncrypted(GroupMember(contact.idHex, contact.pub), plain)
+                override fun canTransfer() = canReceiveFilesNow()
+                override fun serve(fileId: String, encrypted: File) {
+                    mainHandler.post { fileTransfer.sendMulti(fileId, encrypted) }
+                }
+                override fun stopServing(fileId: String) {
+                    mainHandler.post { fileTransfer.stopMulti(fileId) }
+                }
+                override fun fetch(fileId: String, part: File, expected: Long) {
+                    mainHandler.post { fileTransfer.receive(fileId, identity.idHex, true, part, expected) }
+                }
+                override fun stopFetching(fileId: String) {
+                    mainHandler.post { fileTransfer.cancel(fileId) }
+                }
+            },
+        )
+    }
+    private val fileTransfer: FileTransfer = FileTransfer(app, object : FileTransfer.Listener {
         override fun onSent(fileId: String) {
             handler.post {
                 clearProgress(fileId)
@@ -614,7 +643,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
 
         override fun onReceived(fileId: String, encrypted: File) {
-            handler.post { finishReceive(fileId, encrypted) }
+            handler.post { if (stories.owns(fileId)) stories.onReceived(fileId, encrypted) else finishReceive(fileId, encrypted) }
         }
 
         override fun onProgress(fileId: String, percent: Int) {
@@ -626,7 +655,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         }
 
         override fun onMemberSent(fileId: String, memberId: String) {
-            handler.post { groupFileMember(fileId, memberId, "done") }
+            handler.post { if (stories.owns(fileId)) stories.onMemberSent(fileId, memberId) else groupFileMember(fileId, memberId, "done") }
         }
 
         override fun onMemberFailed(fileId: String, memberId: String) {
@@ -640,6 +669,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         override fun onFailed(fileId: String) {
             handler.post {
                 clearProgress(fileId)
+                if (stories.owns(fileId)) {
+                    stories.onFailed(fileId)
+                    return@post
+                }
                 val m = findFile(fileId)
                 FileLog.add("state", fileId, "transfer failed (outgoing=${m?.outgoing}, state=${m?.fstate})")
                 val contact = if (m != null && m.outgoing) _contacts.value.firstOrNull { it.idHex == m.contactId } else null
@@ -1579,12 +1612,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     /** Blocks a contact. The contact and the chat stay; their new messages are dropped until you unblock. */
     fun blockContact(idHex: String) {
+        stories.dropAuthor(idHex)
         val name = _contacts.value.firstOrNull { it.idHex == idHex }?.name.orEmpty()
         _blocked.update { it + (idHex to name) }
         scheduleSave(saveBlocked)
     }
 
     fun blockRequest(idHex: String) {
+        stories.dropAuthor(idHex)
         val name = _requests.value.firstOrNull { it.idHex == idHex }?.name.orEmpty()
         _blocked.update { it + (idHex to name) }
         _messages.update { it - idHex }
@@ -1859,6 +1894,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 handler.post { onGroupFileAvailable(fidHex, senderHex) }
                 true
             }
+            is Envelope.Story -> {
+                if (contact != null) handler.post { stories.onStory(contact, body) }
+                true
+            }
+            is Envelope.StoryNote -> {
+                if (contact != null) handler.post { stories.onNote(contact, body.kind, body.storyId) }
+                true
+            }
             is Envelope.FileShare -> {
                 val fidHex = Hex.encode(body.fileId)
                 handler.post { onGroupFileAvailable(fidHex, senderHex) }
@@ -2036,6 +2079,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         linkPeers[peer] = nearby
         introCache[nearby.idHex] = nearby
         publishNearby()
+        stories.tick()
     }
 
     private fun publishNearby() {

@@ -1,0 +1,391 @@
+package com.offgrid.chat.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Handler
+import com.offgrid.chat.crypto.Crypto
+import com.offgrid.chat.mesh.Envelope
+import com.offgrid.chat.util.Hex
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+/** One story: a short text, or a photo with an optional caption. It disappears 24 hours after it was made. */
+data class Story(
+    val id: String,
+    /** Node id of who made it; [mine] stories carry this phone's id. */
+    val authorId: String,
+    val mine: Boolean,
+    val ts: Long,
+    val text: String,
+    val photo: Boolean,
+    val size: Long = 0,
+    /** Photo stories: the one-time key (hex). */
+    val key: String? = null,
+    /** Photo stories: where the picture is, once it is on this phone. */
+    val path: String? = null,
+    /** Incoming: opened on this phone. */
+    val seen: Boolean = false,
+    /** Mine: contacts whose phone has it, and contacts who opened it. */
+    val got: Set<String> = emptySet(),
+    val views: Set<String> = emptySet(),
+) {
+    fun expired(now: Long = System.currentTimeMillis()) = now - ts >= LIFE_MS
+
+    companion object {
+        const val LIFE_MS = 24 * 60 * 60_000L
+    }
+}
+
+/**
+ * Stories go only between saved contacts, and only straight from the author's phone to a phone in Bluetooth range:
+ * they are never relayed. The words travel like a tiny message; a photo is encrypted once and fetched over Nearby
+ * Connections. Everything except the public functions marked "any thread" runs on the engine thread.
+ */
+class StoryCenter(
+    private val app: Context,
+    private val handler: Handler,
+    private val dir: File,
+    private val host: Host,
+) {
+    interface Host {
+        val myId: String
+        fun contacts(): List<Contact>
+        fun blocked(): Set<String>
+        fun nearbyIds(): Set<String>
+        /** Only to phones in range, not kept. */
+        fun sendNow(contact: Contact, plain: ByteArray)
+        /** Like a message: kept and relayed until it arrives. */
+        fun sendKept(contact: Contact, plain: ByteArray)
+        fun canTransfer(): Boolean
+        fun serve(fileId: String, encrypted: File)
+        fun stopServing(fileId: String)
+        fun fetch(fileId: String, part: File, expected: Long)
+        fun stopFetching(fileId: String)
+    }
+
+    private val index = File(dir, "stories.json")
+    private val media = File(dir, "stories").apply { mkdirs() }
+    private val _stories = MutableStateFlow(load())
+    val stories: StateFlow<List<Story>> = _stories.asStateFlow()
+
+    private val fetching = HashMap<String, Runnable>() // story id -> give up
+    private val wanting = HashMap<String, HashSet<String>>() // my story id -> contacts fetching the photo
+    private val serving = HashMap<String, Runnable>() // my story id -> stop
+
+    init {
+        handler.post(object : Runnable {
+            override fun run() {
+                tick()
+                handler.postDelayed(this, TICK_MS)
+            }
+        })
+    }
+
+    private fun sealedFile(id: String) = File(media, "$id.enc")
+    private fun pictureFile(id: String) = File(media, "$id.jpg")
+    private fun partFile(id: String) = File(media, "$id.part")
+
+    /** Offers my stories to contacts in range that do not have them yet, and throws away old ones. */
+    fun tick() {
+        val now = System.currentTimeMillis()
+        _stories.value.filter { it.expired(now) }.forEach { remove(it.id) }
+        val near = host.nearbyIds()
+        val blocked = host.blocked()
+        val targets = host.contacts().filter { it.idHex in near && it.idHex !in blocked }
+        _stories.value.filter { it.mine }.forEach { s ->
+            val plain = Envelope.encodeStory(Hex.decode(s.id), s.ts, s.size, s.key?.let { Hex.decode(it) }, s.text)
+            targets.filter { it.idHex !in s.got }.forEach { host.sendNow(it, plain) }
+        }
+    }
+
+    // ---- my stories (any thread)
+
+    fun postText(text: String): String? {
+        val clean = text.trim()
+        if (clean.isEmpty()) return "Write something first."
+        if (clean.toByteArray(Charsets.UTF_8).size > Envelope.MAX_STORY_BYTES) return "That is too long for a story."
+        handler.post {
+            val id = Hex.encode(Crypto.randomBytes(Envelope.FILE_ID_SIZE))
+            add(Story(id, host.myId, mine = true, ts = System.currentTimeMillis(), text = clean, photo = false))
+        }
+        return null
+    }
+
+    /** Slow (decodes a picture): call away from the main thread. */
+    fun postPhoto(uri: Uri, caption: String): String? {
+        val jpeg = shrink(uri) ?: return "Could not read that photo."
+        val id = Crypto.randomBytes(Envelope.FILE_ID_SIZE)
+        val idHex = Hex.encode(id)
+        val key = Crypto.randomBytes(Envelope.FILE_KEY_SIZE)
+        try {
+            pictureFile(idHex).writeBytes(jpeg)
+            sealedFile(idHex).writeBytes(Crypto.seal(key, jpeg, id + Hex.decode(host.myId)))
+        } catch (_: Exception) {
+            pictureFile(idHex).delete()
+            sealedFile(idHex).delete()
+            return "Not enough space on this phone."
+        }
+        handler.post {
+            add(
+                Story(
+                    idHex, host.myId, mine = true, ts = System.currentTimeMillis(),
+                    text = Envelope.fitUtf8(caption.trim(), Envelope.MAX_STORY_BYTES), photo = true,
+                    size = jpeg.size.toLong(), key = Hex.encode(key), path = pictureFile(idHex).absolutePath,
+                ),
+            )
+        }
+        return null
+    }
+
+    fun delete(id: String) {
+        handler.post {
+            val s = find(id) ?: return@post
+            if (s.mine) {
+                val note = Envelope.encodeStoryNote(Envelope.STORY_DELETE, Hex.decode(id))
+                host.contacts().filter { it.idHex in s.got }.forEach { host.sendKept(it, note) }
+            }
+            remove(id)
+        }
+    }
+
+    fun markSeen(id: String) {
+        handler.post {
+            val s = find(id) ?: return@post
+            if (s.mine || s.seen) return@post
+            change(id) { it.copy(seen = true) }
+            val author = host.contacts().firstOrNull { it.idHex == s.authorId } ?: return@post
+            host.sendKept(author, Envelope.encodeStoryNote(Envelope.STORY_VIEW, Hex.decode(id)))
+        }
+    }
+
+    /** Someone was blocked or removed: their stories go away. */
+    fun dropAuthor(authorId: String) {
+        handler.post { _stories.value.filter { !it.mine && it.authorId == authorId }.forEach { remove(it.id) } }
+    }
+
+    // ---- from other phones (engine thread)
+
+    fun onStory(from: Contact, body: Envelope.Story) {
+        val id = Hex.encode(body.storyId)
+        val now = System.currentTimeMillis()
+        // a phone with a wrong clock cannot make a story live longer than a day here
+        val ts = minOf(body.ts, now)
+        if (now - ts >= Story.LIFE_MS || body.size > MAX_PHOTO_BYTES) return
+        var s = find(id)
+        if (s == null) {
+            s = Story(id, from.idHex, mine = false, ts = ts, text = body.text, photo = body.key != null, size = body.size, key = body.key?.let { Hex.encode(it) })
+            add(s)
+        }
+        if (s.mine || s.authorId != from.idHex) return
+        if (!s.photo || s.path != null) {
+            host.sendNow(from, Envelope.encodeStoryNote(Envelope.STORY_GOT, body.storyId))
+        } else if (host.canTransfer()) {
+            host.sendNow(from, Envelope.encodeStoryNote(Envelope.STORY_WANT, body.storyId))
+            if (id !in fetching) {
+                val giveUp = Runnable {
+                    fetching.remove(id)
+                    host.stopFetching(id)
+                }
+                fetching[id] = giveUp
+                handler.postDelayed(giveUp, FETCH_MS)
+                host.fetch(id, partFile(id), s.size + Crypto.SEAL_OVERHEAD)
+            }
+        }
+    }
+
+    fun onNote(from: Contact, kind: Byte, storyId: ByteArray) {
+        val id = Hex.encode(storyId)
+        val s = find(id) ?: return
+        if (kind == Envelope.STORY_DELETE) {
+            if (!s.mine && s.authorId == from.idHex) remove(id)
+            return
+        }
+        if (!s.mine) return
+        when (kind) {
+            Envelope.STORY_GOT -> change(id) { it.copy(got = it.got + from.idHex) }
+            Envelope.STORY_VIEW -> change(id) { it.copy(got = it.got + from.idHex, views = it.views + from.idHex) }
+            Envelope.STORY_WANT -> {
+                if (!s.photo || !host.canTransfer() || !sealedFile(id).exists()) return
+                val first = wanting[id] == null
+                wanting.getOrPut(id) { HashSet() }.add(from.idHex)
+                if (first) {
+                    host.serve(id, sealedFile(id))
+                    stopServingAfter(id, SERVE_MS)
+                }
+            }
+        }
+    }
+
+    // ---- photo transfer (engine thread unless said)
+
+    /** Any thread: does this transfer id belong to a story? */
+    fun owns(fileId: String) = _stories.value.any { it.id == fileId }
+
+    fun onMemberSent(id: String, memberId: String) {
+        change(id) { it.copy(got = it.got + memberId) }
+        val set = wanting[id] ?: return
+        set.remove(memberId)
+        if (set.isEmpty()) stopServingAfter(id, 2_000L)
+    }
+
+    private fun stopServingAfter(id: String, ms: Long) {
+        serving.remove(id)?.let { handler.removeCallbacks(it) }
+        val stop = Runnable {
+            serving.remove(id)
+            wanting.remove(id)
+            host.stopServing(id)
+        }
+        serving[id] = stop
+        handler.postDelayed(stop, ms)
+    }
+
+    fun onReceived(id: String, encrypted: File) {
+        fetching.remove(id)?.let { handler.removeCallbacks(it) }
+        val s = find(id)
+        val key = s?.key
+        val plain = if (s != null && key != null) {
+            Crypto.open(Hex.decode(key), encrypted.readBytes(), Hex.decode(id) + Hex.decode(s.authorId))
+        } else {
+            null
+        }
+        encrypted.delete()
+        if (s == null || plain == null) return
+        pictureFile(id).writeBytes(plain)
+        change(id) { it.copy(path = pictureFile(id).absolutePath) }
+        val author = host.contacts().firstOrNull { it.idHex == s.authorId } ?: return
+        host.sendNow(author, Envelope.encodeStoryNote(Envelope.STORY_GOT, Hex.decode(id)))
+    }
+
+    fun onFailed(id: String) {
+        fetching.remove(id)?.let { handler.removeCallbacks(it) }
+    }
+
+    // ---- storage
+
+    private fun find(id: String) = _stories.value.firstOrNull { it.id == id }
+
+    private fun add(s: Story) {
+        var list = _stories.value + s
+        // oldest of the same person goes when they have too many
+        val theirs = list.filter { it.authorId == s.authorId }.sortedBy { it.ts }
+        val extra = theirs.take((theirs.size - MAX_PER_PERSON).coerceAtLeast(0)).map { it.id }.toSet()
+        extra.forEach { deleteFiles(it) }
+        list = list.filter { it.id !in extra }
+        _stories.value = list
+        save()
+        if (s.mine) tick()
+    }
+
+    private fun change(id: String, how: (Story) -> Story) {
+        val old = find(id) ?: return
+        val new = how(old)
+        if (new == old) return
+        _stories.value = _stories.value.map { if (it.id == id) new else it }
+        save()
+    }
+
+    private fun remove(id: String) {
+        fetching.remove(id)?.let {
+            handler.removeCallbacks(it)
+            host.stopFetching(id)
+        }
+        if (serving.containsKey(id)) stopServingAfter(id, 0L)
+        deleteFiles(id)
+        _stories.value = _stories.value.filter { it.id != id }
+        save()
+    }
+
+    private fun deleteFiles(id: String) {
+        sealedFile(id).delete()
+        pictureFile(id).delete()
+        partFile(id).delete()
+    }
+
+    private fun save() {
+        val arr = JSONArray()
+        _stories.value.forEach {
+            arr.put(
+                JSONObject().put("id", it.id).put("author", it.authorId).put("mine", it.mine).put("ts", it.ts)
+                    .put("text", it.text).put("photo", it.photo).put("size", it.size).put("key", it.key ?: "")
+                    .put("path", it.path ?: "").put("seen", it.seen)
+                    .put("got", JSONArray(it.got.toList())).put("views", JSONArray(it.views.toList())),
+            )
+        }
+        try {
+            val tmp = File(dir, "stories.json.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(index)) index.writeText(arr.toString())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun load(): List<Story> = try {
+        if (!index.exists()) {
+            emptyList()
+        } else {
+            val arr = JSONArray(index.readText())
+            fun set(a: JSONArray) = (0 until a.length()).map { a.getString(it) }.toSet()
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                Story(
+                    o.getString("id"), o.getString("author"), o.getBoolean("mine"), o.getLong("ts"), o.getString("text"),
+                    o.getBoolean("photo"), o.getLong("size"), o.getString("key").ifEmpty { null },
+                    o.getString("path").ifEmpty { null }, o.getBoolean("seen"),
+                    set(o.getJSONArray("got")), set(o.getJSONArray("views")),
+                )
+            }.filter { !it.expired() }
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    /** The picture, upright and at most [MAX_SIDE] pixels on its long side, as JPEG. */
+    private fun shrink(uri: Uri): ByteArray? = try {
+        fun open() = app.contentResolver.openInputStream(uri)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+        val raw = open()?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+        if (raw == null) {
+            null
+        } else {
+            val turn = when (open()?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(raw.width, raw.height))
+            val m = Matrix().apply {
+                postScale(scale, scale)
+                postRotate(turn)
+            }
+            val out = ByteArrayOutputStream()
+            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).compress(Bitmap.CompressFormat.JPEG, 80, out)
+            out.toByteArray()
+        }
+    } catch (_: Exception) {
+        null
+    } catch (_: OutOfMemoryError) {
+        null
+    }
+
+    companion object {
+        const val MAX_SIDE = 1280
+        const val MAX_PHOTO_BYTES = 3_000_000L
+        const val MAX_PER_PERSON = 10
+        const val TICK_MS = 10_000L
+        const val FETCH_MS = 60_000L
+        const val SERVE_MS = 60_000L
+    }
+}

@@ -40,6 +40,12 @@ object Envelope {
     const val FILE_SHARE: Byte = 21
     const val FILE_HAVE: Byte = 22
     const val REPLY: Byte = 20
+    const val STORY: Byte = 23
+    const val STORY_GOT: Byte = 24
+    const val STORY_VIEW: Byte = 25
+    const val STORY_WANT: Byte = 26
+    const val STORY_DELETE: Byte = 27
+    const val MAX_STORY_BYTES = 280
     const val MAX_QUOTE_BYTES = 60
     const val MAX_PERSON_NAME_BYTES = 96
     const val FILE_KEY_SIZE = 32
@@ -121,6 +127,27 @@ object Envelope {
     fun encodeFileHave(fileId: ByteArray): ByteArray {
         require(fileId.size == FILE_ID_SIZE)
         return byteArrayOf(FILE_HAVE) + fileId
+    }
+
+    /**
+     * A story, sent by its author straight to a saved contact in range. [key] is null for a text story; for a photo it is
+     * the one-time key of the picture, and [size] its plain size.
+     */
+    class Story(val storyId: ByteArray, val ts: Long, val size: Long, val key: ByteArray?, val text: String) : Body
+
+    /** "I have your story", "I saw it", "send me the photo", "I removed it". */
+    class StoryNote(val kind: Byte, val storyId: ByteArray) : Body
+
+    fun encodeStory(storyId: ByteArray, ts: Long, size: Long, key: ByteArray?, text: String): ByteArray {
+        require(storyId.size == FILE_ID_SIZE && size >= 0 && (key == null || key.size == FILE_KEY_SIZE))
+        val head = java.nio.ByteBuffer.allocate(16).putLong(ts).putLong(size).array()
+        return byteArrayOf(STORY) + storyId + head + byteArrayOf(if (key == null) 0 else 1) + (key ?: ByteArray(0)) +
+            fitUtf8(text, MAX_STORY_BYTES).toByteArray(Charsets.UTF_8)
+    }
+
+    fun encodeStoryNote(kind: Byte, storyId: ByteArray): ByteArray {
+        require(storyId.size == FILE_ID_SIZE)
+        return byteArrayOf(kind) + storyId
     }
 
     /** Sent back to whoever tried to add us to a group when we blocked them. */
@@ -294,6 +321,22 @@ object Envelope {
                     String(plain, head, plain.size - head, Charsets.UTF_8),
                 )
             }
+            STORY -> {
+                val fixed = 1 + FILE_ID_SIZE + 17
+                if (plain.size < fixed) return null
+                val nums = java.nio.ByteBuffer.wrap(plain, 1 + FILE_ID_SIZE, 16)
+                val ts = nums.getLong()
+                val size = nums.getLong()
+                val photo = plain[fixed - 1].toInt() == 1
+                val start = fixed + if (photo) FILE_KEY_SIZE else 0
+                if (size < 0 || plain.size < start || plain.size - start > MAX_STORY_BYTES) return null
+                Story(
+                    plain.copyOfRange(1, 1 + FILE_ID_SIZE), ts, size, if (photo) plain.copyOfRange(fixed, start) else null,
+                    String(plain, start, plain.size - start, Charsets.UTF_8),
+                )
+            }
+            STORY_GOT, STORY_VIEW, STORY_WANT, STORY_DELETE ->
+                if (plain.size != 1 + FILE_ID_SIZE) null else StoryNote(plain[0], plain.copyOfRange(1, plain.size))
             FILE_SHARE -> if (plain.size != 1 + FILE_ID_SIZE) null else FileShare(plain.copyOfRange(1, plain.size))
             FILE_HAVE -> if (plain.size != 1 + FILE_ID_SIZE) null else FileHave(plain.copyOfRange(1, plain.size))
             FILE_REPLY -> {

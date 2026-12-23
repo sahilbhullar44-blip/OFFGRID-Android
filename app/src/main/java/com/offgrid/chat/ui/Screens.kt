@@ -152,6 +152,7 @@ import java.util.Locale
 
 private sealed interface Screen {
     object Chats : Screen
+    object Stories : Screen
     object Me : Screen
     object Settings : Screen
     object Blocked : Screen
@@ -492,6 +493,7 @@ private fun Shell(repo: Repository) {
                     onOpenGroup = { open(Screen.GroupChat(it)) },
                     onBell = { open(Screen.Notifications) },
                 )
+                is Screen.Stories -> StoriesScreen(repo)
                 is Screen.Me -> MeScreen(repo, onScan = scan)
                 is Screen.Settings -> SettingsScreen(
                     repo,
@@ -531,13 +533,16 @@ private fun Shell(repo: Repository) {
                 )
             }
         }
-        if (screen is Screen.Chats || screen is Screen.Me || screen is Screen.Settings) {
+        if (screen is Screen.Chats || screen is Screen.Stories || screen is Screen.Me || screen is Screen.Settings) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(Modifier.fillMaxWidth()) {
                 val allMessages by repo.messages.collectAsState()
                 val readTimes by repo.readAt.collectAsState()
                 val totalUnread = allMessages.entries.sumOf { (id, list) -> unreadCount(list, readTimes[id] ?: 0L) }
                 TabButton("Chats", screen is Screen.Chats, Modifier.weight(1f), badge = totalUnread) { tab(Screen.Chats) }
+                val storyList by repo.stories.stories.collectAsState()
+                val newStories = storyList.filter { !it.mine && !it.seen && (!it.photo || it.path != null) }.map { it.authorId }.toSet().size
+                TabButton("Stories", screen is Screen.Stories, Modifier.weight(1f), badge = newStories) { tab(Screen.Stories) }
                 TabButton("Me", screen is Screen.Me, Modifier.weight(1f)) { tab(Screen.Me) }
                 TabButton("Settings", screen is Screen.Settings, Modifier.weight(1f)) { tab(Screen.Settings) }
             }
@@ -580,6 +585,10 @@ private fun TabButton(label: String, active: Boolean, modifier: Modifier, badge:
                             },
                             tint, style = line,
                         )
+                    } else if (label == "Stories") {
+                        // a ring with a dot in the middle
+                        drawCircle(tint, radius = 9f, center = Offset(12f, 12f), style = line)
+                        drawCircle(tint, radius = 3.5f, center = Offset(12f, 12f))
                     } else if (label == "Settings") {
                         // a gear: eight teeth around a round body, with a hole in the middle
                         val gear = Path()
@@ -3146,6 +3155,16 @@ private val guideTopics = listOf(
             "OFFGRID sends messages between phones over Bluetooth, and files over Wi-Fi Direct. No internet or SIM is needed.",
             "Every phone that runs the app also passes messages on for others, so a message can hop across any number of phones to reach someone out of your direct range.",
             "Messages are end-to-end encrypted. Only you and the person you write to can read them.",
+        ),
+    ),
+    GuideTopic(
+        "Stories",
+        listOf(
+            "Open the Stories tab and tap + Text or + Photo. A story lasts 24 hours.",
+            "Only your saved contacts can see it, and only after their phone has been within Bluetooth range of yours. Stories are not relayed through other phones. They must have saved you as a contact too.",
+            "For photo stories both phones need Wi-Fi and Bluetooth on, and the file permissions given.",
+            "Open My story to see who has seen it, or to delete it. Deleting also removes it from contacts once the delete reaches them.",
+            "Everyone needs the latest version: an older one shows a story as strange text in the chat.",
         ),
     ),
     GuideTopic(
