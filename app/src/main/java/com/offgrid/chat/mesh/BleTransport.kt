@@ -12,6 +12,8 @@ import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
@@ -42,6 +44,10 @@ import java.util.UUID
  *
  * Frames (whole [Packet]s) are split into chunks that fit the negotiated MTU.
  * Chunk = 1 flag byte (bit0 = first, bit1 = last) + data.
+ *
+ * On Android 10 and later the two phones also open a Bluetooth LE socket (L2CAP) over the same link and send whole
+ * packets through it; the server tells its port number in a second characteristic. Older phones, or a socket that
+ * will not open or breaks, use the characteristic as above.
  *
  * All state is touched on one handler thread; Bluetooth callbacks only post to it.
  */
@@ -79,7 +85,12 @@ class BleTransport(
         /** The line whose frame is half sent; it must finish before the other line may start. */
         var midFrame: ArrayDeque<ByteArray>? = null
         val reassembly = ByteArrayOutputStream()
+        /** The fast socket, when one is open. */
+        var pipe: FramePipe? = null
     }
+
+    private var socketServer: BluetoothServerSocket? = null
+    @Volatile private var psm = 0
 
     private val thread = HandlerThread("offgrid-ble").apply { start() }
     private val handler = Handler(thread.looper)
@@ -153,7 +164,7 @@ class BleTransport(
     fun send(peer: String, frame: ByteArray, backlog: Boolean = false) {
         handler.post {
             val link = links[peer]
-            if (link != null && link.up) enqueue(link, frame, backlog)
+            if (link != null && link.up && link.pipe?.send(frame, backlog) != true) enqueue(link, frame, backlog)
         }
     }
 
@@ -170,6 +181,7 @@ class BleTransport(
         running = true
         handler.removeCallbacks(watchdog)
         handler.postDelayed(watchdog, WATCHDOG_MS)
+        openSocketServer(adapter)
         try {
             openServer()
             startScan(adapter)
@@ -195,6 +207,12 @@ class BleTransport(
             Log.w(TAG, "stopAdvertising", e)
         }
         for (link in links.values.toList()) closeLink(link)
+        try {
+            socketServer?.close()
+        } catch (_: Exception) {
+        }
+        socketServer = null
+        psm = 0
         for (gatt in connecting.values) {
             try {
                 gatt?.close()
@@ -229,6 +247,11 @@ class BleTransport(
         )
         val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         service.addCharacteristic(ch)
+        if (psm != 0) {
+            service.addCharacteristic(
+                BluetoothGattCharacteristic(PSM_UUID, BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ),
+            )
+        }
         gattServer = server
         serverChar = ch
         server.addService(service)
@@ -286,6 +309,20 @@ class BleTransport(
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
             handler.post { links[device.address]?.mtu = mtu }
+        }
+
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            offset: Int,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            val value = byteArrayOf((psm shr 8).toByte(), psm.toByte())
+            val ok = characteristic.uuid == PSM_UUID && offset <= value.size
+            gattServer?.sendResponse(
+                device, requestId, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, offset,
+                if (ok) value.copyOfRange(offset, value.size) else null,
+            )
         }
 
         override fun onDescriptorWriteRequest(
@@ -368,6 +405,8 @@ class BleTransport(
         val address = result.device.address
         if (links.containsKey(address) || connecting.containsKey(address)) return
         if (connectingTags.contains(tagHex) || links.values.any { it.tagHex == tagHex }) return
+        // Android gets unreliable when several connections are being set up at once: one at a time
+        if (connecting.isNotEmpty()) return
         val clientLinks = links.values.count { !it.serverSide } + connecting.size
         if (clientLinks >= MAX_LINKS) return
         val now = SystemClock.elapsedRealtime()
@@ -474,7 +513,7 @@ class BleTransport(
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     connecting.remove(link.address)
                     pendingTags.remove(link.address)?.let { connectingTags.remove(it) }
-                    markUp(link)
+                    askForSocket(link)
                 } else {
                     closeLink(link)
                 }
@@ -483,6 +522,23 @@ class BleTransport(
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             handler.post { links[gatt.device.address]?.let { sendCompleted(it) } }
+        }
+
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int,
+        ) {
+            val copy = value.copyOf()
+            handler.post { links[gatt.device.address]?.let { gotPort(it, copy, status) } }
+        }
+
+        @Deprecated("Android 12 and older call this one")
+        override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (Build.VERSION.SDK_INT >= 33) return
+            val copy = characteristic.value?.copyOf() ?: ByteArray(0)
+            handler.post { links[gatt.device.address]?.let { gotPort(it, copy, status) } }
         }
 
         // API 33+ delivers notifications through this overload...
@@ -509,6 +565,105 @@ class BleTransport(
         if (!gatt.discoverServices()) closeLink(link)
     }
 
+    // ---------------------------------------------------------------- fast socket
+
+    private fun openSocketServer(adapter: BluetoothAdapter) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val server = try {
+            adapter.listenUsingInsecureL2capChannel() // packets are already end-to-end encrypted, as over GATT
+        } catch (e: Exception) {
+            com.offgrid.chat.data.FileLog.add("ble", null, "no fast socket on this phone: $e")
+            return
+        }
+        socketServer = server
+        psm = server.psm
+        Thread({
+            while (true) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                handler.post {
+                    // only from a phone that already has a link with us
+                    val link = links[socket.remoteDevice.address]
+                    if (link != null && link.serverSide) usePipe(link, socket) else closeQuietly(socket)
+                }
+            }
+        }, "offgrid-l2cap-accept").start()
+    }
+
+    /** Client side: before using a new link, ask the other phone whether it has a socket. */
+    private fun askForSocket(link: Link) {
+        val gatt = link.gatt
+        val ch = gatt?.getService(SERVICE_UUID)?.getCharacteristic(PSM_UUID)
+        if (Build.VERSION.SDK_INT < 29 || ch == null || !gatt.readCharacteristic(ch)) {
+            markUp(link)
+            return
+        }
+        handler.postDelayed({ if (links[link.address] === link) markUp(link) }, 3_000) // no answer: carry on without
+    }
+
+    private fun gotPort(link: Link, value: ByteArray, status: Int) {
+        markUp(link)
+        if (Build.VERSION.SDK_INT < 29 || status != BluetoothGatt.GATT_SUCCESS || value.size != 2) return
+        val port = ((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)
+        val device = link.device ?: return
+        Thread({
+            var socket: BluetoothSocket? = null
+            try {
+                socket = device.createInsecureL2capChannel(port)
+                socket.connect()
+                val ready = socket
+                handler.post { if (links[link.address] === link) usePipe(link, ready) else closeQuietly(ready) }
+            } catch (e: Exception) {
+                socket?.let { closeQuietly(it) }
+                com.offgrid.chat.data.FileLog.add("ble", null, "fast socket to ${link.address.takeLast(5)} did not open, using the slow way: $e")
+            }
+        }, "offgrid-l2cap-connect").start()
+    }
+
+    private fun usePipe(link: Link, socket: BluetoothSocket) {
+        link.pipe?.close()
+        var pipe: FramePipe? = null
+        val made = try {
+            FramePipe(
+                socket.inputStream, socket.outputStream, { socket.close() }, MAX_FRAME, MAX_QUEUE,
+                onFrame = { frame ->
+                    handler.post {
+                        if (links[link.address] === link) {
+                            link.lastRx = System.currentTimeMillis()
+                            listener.onFrame(link.address, frame)
+                        }
+                    }
+                },
+                onClosed = { unsent ->
+                    handler.post {
+                        if (link.pipe === pipe) link.pipe = null
+                        if (links[link.address] === link && link.up) {
+                            com.offgrid.chat.data.FileLog.add("ble", null, "fast socket with ${link.address.takeLast(5)} closed, ${unsent.size} packet(s) go the slow way")
+                            unsent.forEach { (frame, backlog) -> enqueue(link, frame, backlog) }
+                        }
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            closeQuietly(socket)
+            return
+        }
+        pipe = made
+        link.pipe = made
+        made.start()
+        com.offgrid.chat.data.FileLog.add("ble", null, "fast socket open with ${link.address.takeLast(5)}")
+    }
+
+    private fun closeQuietly(socket: BluetoothSocket) {
+        try {
+            socket.close()
+        } catch (_: Exception) {
+        }
+    }
+
     // ---------------------------------------------------------------- links
 
     /**
@@ -521,6 +676,8 @@ class BleTransport(
             if (!running) return
             val now = System.currentTimeMillis()
             for (link in links.values.toList()) {
+                // a write that has not finished for this long means the socket is stuck
+                link.pipe?.let { if (it.writingSince != 0L && now - it.writingSince > STUCK_WRITE_MS) it.close() }
                 if (link.up && now - link.lastRx > DEAD_LINK_MS) {
                     Log.i(TAG, "link ${link.address} silent, closing")
                     closeLink(link)
@@ -568,6 +725,8 @@ class BleTransport(
         }
         val wasUp = link.up
         link.up = false
+        link.pipe?.close()
+        link.pipe = null
         updatePeers()
         if (wasUp) listener.onPeerDown(address)
     }
@@ -697,6 +856,7 @@ class BleTransport(
         private const val TAG = "OffgridBle"
         val SERVICE_UUID: UUID = UUID.fromString("0f3e9a10-5b7c-4e2d-8a61-9c1d0e6b7a01")
         val CHAR_UUID: UUID = UUID.fromString("0f3e9a11-5b7c-4e2d-8a61-9c1d0e6b7a01")
+        val PSM_UUID: UUID = UUID.fromString("0f3e9a12-5b7c-4e2d-8a61-9c1d0e6b7a01")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         /** 0xFFFF is the Bluetooth SIG "reserved for testing" manufacturer id. */
@@ -710,6 +870,7 @@ class BleTransport(
         const val MAX_QUEUE = 600
         const val FLAG_FIRST = 1
         const val FLAG_LAST = 2
+        const val STUCK_WRITE_MS = 15_000L
         const val SEND_TIMEOUT_MS = 1500L
         const val CONNECT_TIMEOUT_MS = 20_000L
         const val RETRY_BACKOFF_MS = 5_000L
