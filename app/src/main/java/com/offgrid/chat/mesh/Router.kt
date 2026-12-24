@@ -183,7 +183,7 @@ class Router(
                             host.onAck(id)
                         } else {
                             // Not proven by the receiver: it could be forged, so our copy stays and keeps being retried.
-                            com.offgrid.chat.data.FileLog.add("msg", idHex, "ignored a delivery confirmation that could not be verified")
+                            com.offgrid.chat.data.FileLog.add("msg", idHex, "ignored a delivery confirmation that could not be verified: from phone ${Hex.encode(packet.sender).take(6)}, ${if (tag == null) "it carries no proof" else "proof could not be checked"}, came through ${peer.takeLast(5)}")
                         }
                     } else {
                         // relays cannot check it (only the two people share the key); they drop their copy and pass it on

@@ -2132,7 +2132,11 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     override fun verifyAck(messageId: ByteArray, from: ByteArray, tag: ByteArray?): Boolean {
         if (tag == null) return false
-        val key = keyWith(from) ?: return false
+        val key = keyWith(from)
+        if (key == null) {
+            FileLog.add("msg", Hex.encode(messageId), "cannot check the confirmation: phone ${Hex.encode(from).take(6)} is not a contact or group member here")
+            return false
+        }
         return java.security.MessageDigest.isEqual(Crypto.ackTag(key, messageId), tag)
     }
 

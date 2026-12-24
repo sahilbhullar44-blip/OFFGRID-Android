@@ -620,9 +620,16 @@ class BleTransport(
         }
     }
 
+    private var lastSlowLog = 0L
+
     private fun armTimeout(link: Link) {
         link.timeout?.let { handler.removeCallbacks(it) }
         val r = Runnable {
+            val now = System.currentTimeMillis()
+            if (now - lastSlowLog > 10_000L) {
+                lastSlowLog = now
+                com.offgrid.chat.data.FileLog.add("ble", null, "slow link ${link.address.takeLast(5)}: no answer to a write in ${SEND_TIMEOUT_MS} ms, ${link.queue.size} chunk(s) waiting")
+            }
             link.busy = false
             pump(link)
         }
