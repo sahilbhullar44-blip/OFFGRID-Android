@@ -103,7 +103,7 @@ internal suspend fun storyVideo(context: Context, uri: Uri, out: File, clipMs: L
         false
     } else {
         val side = minOf(480, video.width, video.height) / 2 * 2
-        compress(context, video, Quality("", side, 900_000), out, {}, clipMs)
+        compress(context, video, Quality("", side, 900_000), out, clipMs) {}
         true
     }
 } catch (e: CancellationException) {
@@ -336,7 +336,7 @@ object VideoJobs {
 }
 
 /** Re-encodes on this phone (H.264, HDR turned into normal colours so older phones can play it). Main thread only. */
-private suspend fun compress(context: Context, video: VideoInfo, q: Quality, out: File, onProgress: (Int) -> Unit, clipMs: Long? = null) {
+private suspend fun compress(context: Context, video: VideoInfo, q: Quality, out: File, clipMs: Long? = null, onProgress: (Int) -> Unit) {
     val result = CompletableDeferred<Unit>()
     val height = if (video.width >= video.height) q.shortSide else (q.shortSide.toLong() * video.height / video.width).toInt() / 2 * 2
     val encoder = DefaultEncoderFactory.Builder(context)

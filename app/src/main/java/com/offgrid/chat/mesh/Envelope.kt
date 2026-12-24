@@ -48,7 +48,6 @@ object Envelope {
     const val STORY_LIKE: Byte = 28
     const val STORY_UNLIKE: Byte = 29
     const val MAX_STORY_BYTES = 280
-    const val MAX_EMOJI_BYTES = 16
     const val HEART = "\u2764\uFE0F"
     private const val VIDEO_MARK = 1L shl 32
     const val MAX_QUOTE_BYTES = 60
