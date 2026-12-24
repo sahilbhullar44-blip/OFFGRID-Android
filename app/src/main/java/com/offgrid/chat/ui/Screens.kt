@@ -3302,6 +3302,7 @@ private val guideTopics = listOf(
             "Reply, react, copy, edit, delete and forward work in groups too. Files too: tap the paperclip, and every member receives it by itself. A file copied or forwarded from another chat goes to every member of the group the same way.",
             "If someone has blocked you, you cannot add them to a group: you get a message saying they cannot be added, and they are taken off the list.",
             "Files in a group go out in the background, with no popup, so you can keep chatting. The file stays on offer for 24 hours, even if you swipe the app away. Members who are near get it now; the others get it by themselves when their phone comes near yours. Each member sees it once. The message shows how many have it, such as 2 of 3 received. A member whose Wi-Fi, Bluetooth or permissions are off sees a Download button instead. Cancel stops it for everyone still waiting.",
+            "A phone moves one file at a time and the rest wait in line. If the other phone of one file is not ready, the next file gets a turn.",
         ),
     ),
     GuideTopic(

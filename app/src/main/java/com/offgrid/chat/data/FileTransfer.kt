@@ -58,6 +58,14 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     private val main = Handler(Looper.getMainLooper())
     private val active = HashMap<String, Runnable>() // file id -> timeout
 
+    private val searchingSince = HashMap<String, Long>()
+
+    /** What is left of the time to find the other phone, however many turns it takes. */
+    private fun searchTimeLeft(fileId: String): Long {
+        val now = android.os.SystemClock.elapsedRealtime()
+        return (SEARCH_MS - (now - searchingSince.getOrPut(fileId) { now })).coerceAtLeast(1_000L)
+    }
+
     private fun arm(fileId: String, ms: Long = TIMEOUT_MS) {
         val timeout = Runnable {
             FileLog.add("net", fileId, "timed out after ${ms / 1000}s with no progress")
@@ -78,6 +86,8 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     private var busy = false
 
     private fun connected(fileId: String) {
+        linked = true
+        searchingSince.remove(fileId)
         setBusy(true)
         if (!active.containsKey(fileId)) return
         active.remove(fileId)?.let { main.removeCallbacks(it) }
@@ -112,6 +122,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     }
 
     private fun fail(fileId: String) {
+        searchingSince.remove(fileId)
         if (finish(fileId)) {
             FileLog.add("net", fileId, "transfer failed, everything stopped")
             stopAll()
@@ -127,7 +138,11 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         } catch (_: Exception) {
         }
         setBusy(false)
-        main.postDelayed({ startNext() }, 400)
+        turn?.let { main.removeCallbacks(it) }
+        // closing: anything asked for now waits in the queue, and only one "start next" is ever pending
+        running = ""
+        main.removeCallbacks(nextJob)
+        main.postDelayed(nextJob, 400)
     }
 
     /** The sender streams the file from byte [offset], so a transfer that broke carries on where it stopped. */
@@ -160,10 +175,48 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     val idle: Boolean get() = running == null
     private val queue = ArrayDeque<Pair<String, () -> Unit>>()
 
+    private var runningBlock: (() -> Unit)? = null
+    private var linked = false // the other phone has been found for the running job
+    private var turn: Runnable? = null
+    private val nextJob = Runnable { startNext() }
+
+    private fun begin(fileId: String, block: () -> Unit) {
+        running = fileId
+        runningBlock = block
+        linked = false
+        armTurn()
+        block()
+    }
+
+    /**
+     * Two phones can each be waiting for the other: both sending, or both receiving, for ever. So a job that has not
+     * found its phone steps back after a while and lets the next one in line try. The time is random, so that two
+     * phones do not keep swapping in step.
+     */
+    private fun armTurn() {
+        turn?.let { main.removeCallbacks(it) }
+        val step = Runnable { yieldTurn() }
+        turn = step
+        main.postDelayed(step, TURN_MS + (Math.random() * TURN_SPREAD_MS).toLong())
+    }
+
+    private fun yieldTurn() {
+        val id = running ?: return
+        val block = runningBlock ?: return
+        if (id.isEmpty() || linked) return
+        if (queue.isEmpty()) {
+            armTurn()
+            return
+        }
+        FileLog.add("queue", id, "other phone not found yet, letting the next file try first (${queue.size} waiting)")
+        finish(id)
+        queue.addLast(id to block)
+        stopAll()
+    }
+
     private fun startOrQueue(fileId: String, block: () -> Unit) {
         if (running == null || running == fileId) {
-            running = fileId
-            block()
+            begin(fileId, block)
         } else {
             queue.removeAll { it.first == fileId }
             queue.addLast(fileId to block)
@@ -175,13 +228,12 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         running = null
         val n = queue.removeFirstOrNull() ?: return
         FileLog.add("queue", n.first, "starting now")
-        running = n.first
-        n.second()
+        begin(n.first, n.second)
     }
 
     private fun doSend(fileId: String, encrypted: File) {
         FileLog.add("send", fileId, "advertising, encrypted size ${encrypted.length()}")
-        arm(fileId, SEARCH_MS)
+        arm(fileId, searchTimeLeft(fileId))
         val total = encrypted.length().coerceAtLeast(1L)
         var offset = 0L
         var payloadId = -1L
@@ -257,7 +309,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
      */
     private fun doReceive(fileId: String, myName: String, multi: Boolean, part: File, expected: Long) {
         FileLog.add("recv", fileId, "looking for sender, have ${if (part.exists()) part.length() else 0} of $expected bytes, group=$multi")
-        arm(fileId, SEARCH_MS)
+        arm(fileId, searchTimeLeft(fileId))
         val gen = (generation[fileId] ?: 0) + 1
         generation[fileId] = gen
         if (part.exists() && part.length() > expected) part.delete()
@@ -439,6 +491,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 val member = memberOfEndpoint[endpointId] ?: return
                 FileLog.add("group-send", fileId, "member ${member.take(6)} connection result: ${result.status.statusCode} ${result.status.statusMessage ?: ""}")
                 if (result.status.isSuccess) {
+                    linked = true
                     setBusy(true)
                     listener.onMemberActive(fileId, member)
                 } else {
@@ -449,6 +502,11 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
             override fun onDisconnected(endpointId: String) {
                 serving.remove(endpointId)
+                if (serving.isEmpty() && running == fileId) {
+                    // nobody connected any more: others in line may have their turn
+                    linked = false
+                    armTurn()
+                }
                 val member = memberOfEndpoint[endpointId] ?: return
                 FileLog.add("group-send", fileId, "member ${member.take(6)} disconnected, done=${member in done}")
                 if (member !in done) listener.onMemberFailed(fileId, member)
@@ -467,6 +525,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
     }
 
     fun cancel(fileId: String) {
+        searchingSince.remove(fileId)
         queue.removeAll { it.first == fileId }
         fail(fileId)
     }
@@ -475,6 +534,8 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         const val SERVICE_ID = "com.offgrid.chat.files"
         const val TIMEOUT_MS = 90_000L // with no bytes moving
         const val SEARCH_MS = 10 * 60_000L // looking for the other phone
+        const val TURN_MS = 30_000L // searching this long while others wait: step back
+        const val TURN_SPREAD_MS = 20_000L
         const val MAX_AT_ONCE = 3 // group members served at the same time
     }
 }
