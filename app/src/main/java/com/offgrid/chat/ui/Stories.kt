@@ -13,7 +13,13 @@ import java.io.File
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.onFocusChanged
@@ -296,10 +302,17 @@ private fun StoryRow(title: String, under: String, list: List<Story>, plus: Bool
 @Composable
 private fun StoryViewer(repo: Repository, list: List<Story>, title: String, names: Map<String, String>, onClose: () -> Unit) {
     val context = LocalContext.current
-    var at by remember { mutableStateOf(list.indexOfFirst { !it.mine && !it.seen }.coerceAtLeast(0)) }
-    val index = at.coerceIn(0, list.lastIndex)
+    // Follow the story itself, not its place: stories arriving or expiring must not move the viewer.
+    var currentId by remember { mutableStateOf((list.firstOrNull { !it.mine && !it.seen } ?: list.first()).id) }
+    var lastPlace by remember { mutableStateOf(0) }
+    val found = list.indexOfFirst { it.id == currentId }
+    val index = if (found >= 0) found else lastPlace.coerceIn(0, list.lastIndex)
     val story = list[index]
-    val count by rememberUpdatedState(list.size)
+    SideEffect {
+        currentId = story.id
+        lastPlace = index
+    }
+    val shownList by rememberUpdatedState(list)
     val close by rememberUpdatedState(onClose)
     var held by remember { mutableStateOf(false) }
     var reply by remember { mutableStateOf("") }
@@ -312,9 +325,18 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
         value = null
         value = withContext(Dispatchers.IO) { story.path?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
     }
+    fun place() = shownList.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
     fun next() {
-        if (at.coerceIn(0, count - 1) >= count - 1) close() else at = at.coerceIn(0, count - 1) + 1
+        val n = place()
+        if (n >= shownList.lastIndex) close() else currentId = shownList[n + 1].id
     }
+    fun previous() {
+        currentId = shownList[(place() - 1).coerceAtLeast(0)].id
+    }
+    val screen = LocalConfiguration.current.screenHeightDp
+    val density = LocalDensity.current.density
+    val tallest = (screen - 220).coerceAtLeast(240).toFloat()
+    var sheet by remember { mutableStateOf(320f) } // height of the viewer list, dragged by its top
     LaunchedEffect(story.id) { progress = 0f }
     LaunchedEffect(story.id, held, typing, showViews, picture == null) {
         if (held || typing || showViews || (story.photo && picture == null)) return@LaunchedEffect
@@ -351,7 +373,9 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                             held = false
                         },
                         onLongPress = {},
-                        onTap = { if (it.x < size.width / 3) at = (at.coerceIn(0, count - 1) - 1).coerceAtLeast(0) else next() },
+                        onTap = {
+                            if (showViews) showViews = false else if (it.x < size.width / 3) previous() else next()
+                        },
                     )
                 },
                 contentAlignment = Alignment.Center,
@@ -388,10 +412,19 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                 if (showViews) {
                     BackHandler { showViews = false }
                     Column(
-                        Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                        Modifier.fillMaxWidth().height(sheet.coerceIn(200f, tallest).dp)
                             .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(MaterialTheme.colorScheme.surface),
                     ) {
-                        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val drag = rememberDraggableState { moved -> sheet = (sheet - moved / density).coerceIn(200f, tallest) }
+                        Box(
+                            Modifier.fillMaxWidth().draggable(drag, Orientation.Vertical).padding(vertical = 8.dp)
+                                .semantics { contentDescription = "Drag to resize the list" },
+                            contentAlignment = Alignment.Center,
+                        ) { Box(Modifier.width(40.dp).height(4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outline)) }
+                        Row(
+                            Modifier.fillMaxWidth().draggable(drag, Orientation.Vertical).padding(start = 20.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text("Viewed by ${story.views.size}", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                             TextButton(onClick = { showViews = false }) { Text("Close") }
                         }

@@ -256,7 +256,7 @@ class StoryCenter(
             }
             Envelope.STORY_UNLIKE -> change(id) { it.copy(likes = it.likes - from.idHex) }
             Envelope.STORY_WANT -> {
-                if (!s.photo || !host.canTransfer() || !sealedFile(id).exists() || wanting.keys.any { it != id }) return
+                if (!s.photo || !host.canTransfer() || !sealedFile(id).exists()) return
                 // A phone fetches one photo at a time, so asking for this one means it gave up on any other.
                 wanting.keys.filter { it != id }.forEach { other ->
                     val who = wanting[other] ?: return@forEach
