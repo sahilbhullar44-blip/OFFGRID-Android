@@ -21,6 +21,9 @@ class Router(
 
         fun sendTo(peer: String, data: ByteArray)
 
+        /** Catching a neighbour up on old mail: it waits whenever something new needs the link. */
+        fun sendBacklog(peer: String, data: ByteArray) = sendTo(peer, data)
+
         fun postDelayed(delayMs: Long, block: () -> Unit)
 
         /** A DM addressed to this phone. Return true if it was accepted (decrypted); an ACK is then sent. */
@@ -283,10 +286,12 @@ class Router(
             .takeLast(MAX_SYNC_SEND)
             .sortedByDescending { it.packet.type == PacketType.SOS }
         rest.forEach { syncSent[peer + "|" + it.packet.idHex] = now }
-        val missing = first + rest
-        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${missing.size} (${first.size} for this phone itself), they already have $theyHave, skipped $skipped sent recently")
-        missing.forEachIndexed { i, stored ->
-            host.postDelayed(i * SYNC_SPACING_MS) { host.sendTo(peer, stored.packet.encode()) }
+        com.offgrid.chat.data.FileLog.add("ble", null, "sync with ${peer.takeLast(5)}: sending ${first.size + rest.size} (${first.size} for this phone itself), they already have $theyHave, skipped $skipped sent recently")
+        // mail for this very phone keeps its place ahead of newer messages; other people's mail waits its turn
+        (first + rest).forEachIndexed { i, stored ->
+            host.postDelayed(i * SYNC_SPACING_MS) {
+                if (i < first.size) host.sendTo(peer, stored.packet.encode()) else host.sendBacklog(peer, stored.packet.encode())
+            }
         }
     }
 
@@ -366,7 +371,7 @@ class Router(
         syncSent[k] = now
         val ack = Packet(PacketType.ACK, ACK_TTL, randomId(), myId, original.sender, now, ackPayload(original))
         seen[ack.idHex] = HashSet()
-        host.sendTo(peer, ack.encode())
+        host.sendBacklog(peer, ack.encode())
     }
 
     /** Busy traffic is logged as a short summary every few seconds instead of one line per packet. */

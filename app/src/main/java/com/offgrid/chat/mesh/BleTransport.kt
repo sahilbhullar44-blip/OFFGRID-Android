@@ -72,7 +72,12 @@ class BleTransport(
         var failures = 0
         var retryPending = false
         var timeout: Runnable? = null
+        /** New messages, confirmations and notes: they go before the backlog. */
+        val urgent = ArrayDeque<ByteArray>()
+        /** Old mail being passed on. */
         val queue = ArrayDeque<ByteArray>()
+        /** The line whose frame is half sent; it must finish before the other line may start. */
+        var midFrame: ArrayDeque<ByteArray>? = null
         val reassembly = ByteArrayOutputStream()
     }
 
@@ -145,10 +150,10 @@ class BleTransport(
         }
     }
 
-    fun send(peer: String, frame: ByteArray) {
+    fun send(peer: String, frame: ByteArray, backlog: Boolean = false) {
         handler.post {
             val link = links[peer]
-            if (link != null && link.up) enqueue(link, frame)
+            if (link != null && link.up) enqueue(link, frame, backlog)
         }
     }
 
@@ -540,7 +545,7 @@ class BleTransport(
     }
 
     private fun closeLink(link: Link) {
-        com.offgrid.chat.data.FileLog.add("ble", null, "closing link ${link.address.takeLast(5)} (up=${link.up}, queued=${link.queue.size}, failures=${link.failures}, silent ${(System.currentTimeMillis() - link.lastRx) / 1000}s)")
+        com.offgrid.chat.data.FileLog.add("ble", null, "closing link ${link.address.takeLast(5)} (up=${link.up}, queued=${link.urgent.size + link.queue.size}, failures=${link.failures}, silent ${(System.currentTimeMillis() - link.lastRx) / 1000}s)")
         try {
             if (link.serverSide) {
                 link.device?.let { gattServer?.cancelConnection(it) }
@@ -569,8 +574,9 @@ class BleTransport(
 
     // ---------------------------------------------------------------- sending / receiving
 
-    private fun enqueue(link: Link, frame: ByteArray) {
-        if (frame.isEmpty() || link.queue.size > MAX_QUEUE) return
+    private fun enqueue(link: Link, frame: ByteArray, backlog: Boolean) {
+        val line = if (backlog) link.queue else link.urgent
+        if (frame.isEmpty() || line.size > MAX_QUEUE) return
         val dataSize = maxOf(1, link.mtu - 3 - 1)
         var offset = 0
         while (offset < frame.size) {
@@ -581,7 +587,7 @@ class BleTransport(
             val chunk = ByteArray(1 + end - offset)
             chunk[0] = flags.toByte()
             System.arraycopy(frame, offset, chunk, 1, end - offset)
-            link.queue.addLast(chunk)
+            line.addLast(chunk)
             offset = end
         }
         pump(link)
@@ -589,7 +595,8 @@ class BleTransport(
 
     private fun pump(link: Link) {
         if (link.busy || !link.up) return
-        val chunk = link.queue.firstOrNull() ?: return
+        val line = link.midFrame ?: if (link.urgent.isNotEmpty()) link.urgent else link.queue
+        val chunk = line.firstOrNull() ?: return
         val ok = try {
             if (link.serverSide) serverNotify(link, chunk) else clientWrite(link, chunk)
         } catch (e: Exception) {
@@ -597,14 +604,15 @@ class BleTransport(
             false
         }
         if (ok) {
-            link.queue.removeFirst()
+            line.removeFirst()
+            link.midFrame = if (chunk[0].toInt() and FLAG_LAST != 0) null else line
             link.failures = 0
             link.busy = true
             armTimeout(link)
         } else {
             link.failures++
             if (link.failures == 1 || link.failures % 10 == 0) {
-                com.offgrid.chat.data.FileLog.add("ble", null, "write to ${link.address.takeLast(5)} failed (try ${link.failures}, ${link.queue.size} chunk(s) waiting)")
+                com.offgrid.chat.data.FileLog.add("ble", null, "write to ${link.address.takeLast(5)} failed (try ${link.failures}, ${link.urgent.size + link.queue.size} chunk(s) waiting)")
             }
             if (link.failures > 40) {
                 closeLink(link)
@@ -628,7 +636,7 @@ class BleTransport(
             val now = System.currentTimeMillis()
             if (now - lastSlowLog > 10_000L) {
                 lastSlowLog = now
-                com.offgrid.chat.data.FileLog.add("ble", null, "slow link ${link.address.takeLast(5)}: no answer to a write in ${SEND_TIMEOUT_MS} ms, ${link.queue.size} chunk(s) waiting")
+                com.offgrid.chat.data.FileLog.add("ble", null, "slow link ${link.address.takeLast(5)}: no answer to a write in ${SEND_TIMEOUT_MS} ms, ${link.urgent.size + link.queue.size} chunk(s) waiting")
             }
             link.busy = false
             pump(link)

@@ -1755,6 +1755,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         transport?.send(peer, data)
     }
 
+    override fun sendBacklog(peer: String, data: ByteArray) {
+        transport?.send(peer, data, backlog = true)
+    }
+
     override fun postDelayed(delayMs: Long, block: () -> Unit) {
         handler.postDelayed(block, delayMs)
     }
