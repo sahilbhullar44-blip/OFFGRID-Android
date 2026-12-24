@@ -2028,6 +2028,7 @@ private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
+    var fileText by remember { mutableStateOf("") } // from a chosen file; may be large
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     AlertDialog(
@@ -2036,11 +2037,12 @@ private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
         text = {
             Column {
                 Text(
-                    "Paste your backup code and its passphrase. OFFGRID closes afterwards: open it again.",
+                    "Choose your backup file or paste your backup code, and enter the passphrase. OFFGRID closes afterwards: open it again.",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
+                PickBackupFile(fileText.isNotEmpty()) { fileText = it }
                 TextField(
                     value = code, onValueChange = { code = it },
                     placeholder = { Text("offgrid-backup:1:…") },
@@ -2057,11 +2059,11 @@ private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(
-                enabled = !busy && code.isNotBlank() && pass.isNotEmpty(),
+                enabled = !busy && (code.isNotBlank() || fileText.isNotBlank()) && pass.isNotEmpty(),
                 onClick = {
                     busy = true
                     scope.launch {
-                        val error = withContext(Dispatchers.Default) { repo.restoreBackup(pass, code) }
+                        val error = withContext(Dispatchers.Default) { repo.restoreBackup(pass, fileText.ifBlank { code }) }
                         if (error != null) {
                             busy = false
                             Toast.makeText(context, error, Toast.LENGTH_LONG).show()
@@ -3187,7 +3189,7 @@ private val guideTopics = listOf(
         "Settings and screens",
         listOf(
             "The bottom bar has three icons: Chats (speech bubble), Me (profile) and Settings (gear).",
-            "Settings holds: Vibration feedback, How to use, Blocked people, Back up identity, Restore backup, Logs and Support. Each one opens as its own screen. Blocked people shows the whole list there, with Unblock next to each name.",
+            "Settings holds: Vibration feedback, How to use, Blocked people, Back up, Keep OFFGRID running, Restore backup, Logs and Support. Each one opens as its own screen. Blocked people shows the whole list there, with Unblock next to each name.",
             "Me shows your name, QR code, Scan a contact, Copy my code, Send SOS and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
         ),
@@ -3318,9 +3320,11 @@ private val guideTopics = listOf(
         "Reinstalling or changing phone",
         listOf(
             "Reinstalling creates a new identity, so your contacts see a new code.",
-            "Before you reinstall: Settings, then Back up identity. Choose a passphrase and save the code somewhere safe (a note or a message to yourself).",
-            "After you reinstall: on the first screen tap Restore from backup, paste the code and enter the passphrase. Open the app again.",
-            "A backup holds your key, name, contacts and groups, not your chats, files, favorites, lists or pins. Anyone with the code and passphrase can pretend to be you.",
+            "Before you reinstall: Settings, then Back up. Turn on automatic backup (with chats), or make a backup code (without chats) and save it somewhere safe.",
+            "After you reinstall: on the first screen tap Restore from backup, choose the backup file or paste the code, and enter the passphrase. Open the app again.",
+            "The backup file holds your key, name, contacts, groups and chat messages; a backup code holds everything but the chats. Neither holds files, photos, favorites, lists or pins. Anyone with a backup and its passphrase can pretend to be you.",
+            "Automatic backup: Settings, Back up, choose a passphrase and a folder. OFFGRID keeps offgrid-backup.txt there up to date, about 10 minutes after something changes. To restore, tap Choose backup file and enter that passphrase.",
+            "Some phones stop apps in the background. Settings, Keep OFFGRID running, shows what to switch on.",
             "If a contact reinstalled without a backup, tap Same person when OFFGRID offers it to move the old chat to the new code.",
         ),
     ),
@@ -3417,7 +3421,10 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () 
         }
         SettingRow("How to use", "Step by step help for every feature.", onGuide)
         SettingRow("Blocked people", "See who you blocked, and unblock them.", onBlocked)
-        SettingRow("Back up identity", "Save your key, name, contacts and groups behind a passphrase.", onBackup)
+        var keepRunning by remember { mutableStateOf(false) }
+        SettingRow("Keep OFFGRID running", "Stop the phone from closing it in the background.") { keepRunning = true }
+        if (keepRunning) KeepRunningDialog { keepRunning = false }
+        SettingRow("Back up", "Chats, contacts and your identity, by hand or automatically.", onBackup)
         SettingRow("Restore backup", "Bring your identity back after a reinstall or on a new phone.") { confirmRestore = true }
         SettingRow("Logs", "Every step of messages, files and the Bluetooth link between phones. Copy it to find out why something failed.", onFileLog)
         SettingRow("Support (Instagram)", "Opens the support page. Needs internet.") {
@@ -3433,7 +3440,7 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onBlocked: () 
         AlertDialog(
             onDismissRequest = { confirmRestore = false },
             title = { Text("Restore a backup?") },
-            text = { Text("This replaces this phone's identity, contacts and groups. Current chats are deleted.") },
+            text = { Text("This replaces this phone's identity, contacts, groups and chats with those in the backup.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRestore = false
@@ -3542,8 +3549,13 @@ private fun BackupScreen(repo: Repository, onBack: () -> Unit) {
     var again by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        SubHeader("Back up identity") { if (!busy) onBack() }
+        SubHeader("Back up") { if (!busy) onBack() }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+            AutoBackupSection(repo)
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(16.dp))
+            Text("Backup code (no chats)", fontSize = 16.sp)
             Text(
                 "Creates a code with your key, name, contacts and groups, locked with a passphrase. " +
                     "Keep the code and the passphrase safe: anyone who has both can pretend to be you. " +
@@ -3597,17 +3609,19 @@ private fun RestoreScreen(repo: Repository, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
+    var fileText by remember { mutableStateOf("") } // from a chosen file; may be large
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         SubHeader("Restore backup") { if (!busy) onBack() }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
             Text(
-                "Paste your backup code and its passphrase. OFFGRID closes afterwards: open it again.",
+                "Choose your backup file or paste your backup code, and enter the passphrase. OFFGRID closes afterwards: open it again.",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(16.dp))
+            PickBackupFile(fileText.isNotEmpty()) { fileText = it }
             TextField(
                 value = code, onValueChange = { code = it },
                 placeholder = { Text("offgrid-backup:1:…") },
@@ -3622,11 +3636,11 @@ private fun RestoreScreen(repo: Repository, onBack: () -> Unit) {
             )
             Spacer(Modifier.height(20.dp))
             Button(
-                enabled = !busy && code.isNotBlank() && pass.isNotEmpty(),
+                enabled = !busy && (code.isNotBlank() || fileText.isNotBlank()) && pass.isNotEmpty(),
                 onClick = {
                     busy = true
                     scope.launch {
-                        val error = withContext(Dispatchers.Default) { repo.restoreBackup(pass, code) }
+                        val error = withContext(Dispatchers.Default) { repo.restoreBackup(pass, fileText.ifBlank { code }) }
                         if (error != null) {
                             busy = false
                             Toast.makeText(context, error, Toast.LENGTH_LONG).show()

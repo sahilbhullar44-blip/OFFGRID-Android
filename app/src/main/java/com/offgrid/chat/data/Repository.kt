@@ -1480,7 +1480,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     // ------------------------------------------------------------ backup
 
     /** Everything needed to become this identity again, encrypted with [passphrase]. Slow (key stretching): call off the main thread. */
-    fun createBackup(passphrase: String): String {
+    fun createBackup(passphrase: String): String = Backup.seal(passphrase, backupData(withChats = false))
+
+    /** Chats go only into the backup file: they are far too big for a code that is copied and shared. */
+    private fun backupData(withChats: Boolean): ByteArray {
         val (priv, pub) = identity.exportKeys()
         val json = JSONObject()
             .put("v", 1)
@@ -1489,11 +1492,47 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             .put("pub", pub)
             .put("contacts", JSONArray(storage.encodeContacts(_contacts.value)))
             .put("groups", JSONArray(storage.encodeGroups(_groups.value)))
-        return Backup.seal(passphrase, json.toString().toByteArray(Charsets.UTF_8))
+        if (withChats) json.put("messages", storage.encodeMessages(_messages.value.values.flatten()))
+        return json.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    // ---- automatic backup
+
+    val autoBackup = AutoBackup(app)
+    private var backupQueued = false
+    private val backupNow = Runnable {
+        backupQueued = false
+        writeBackup()
+    }
+
+    private fun writeBackup() {
+        if (restoring || !autoBackup.enabled) return
+        val data = backupData(withChats = true)
+        Thread { autoBackup.write(data) }.start()
+    }
+
+    /** Something worth keeping changed. Writes a little later, so a busy chat does not write all the time. */
+    private fun backupSoon() {
+        if (restoring || backupQueued || !autoBackup.enabled) return
+        backupQueued = true
+        handler.postDelayed(backupNow, BACKUP_AFTER_MS)
+    }
+
+    fun backUpNow() {
+        handler.post { writeBackup() }
+    }
+
+    /** Returns an error message, or null. Slow: call off the main thread. */
+    fun enableAutoBackup(folder: android.net.Uri, passphrase: String): String? = try {
+        autoBackup.enable(folder, passphrase)
+        backUpNow()
+        null
+    } catch (e: Exception) {
+        "That folder cannot be used. Pick another one."
     }
 
     /**
-     * Replaces this phone's identity, name, contacts and groups with the backup. Chats are not part of a backup.
+     * Replaces this phone's identity, name, contacts, groups and chats with the backup. Files are not in a backup.
      * Returns an error message, or null on success. The app must be closed and opened again afterwards.
      * Slow (key stretching): call off the main thread.
      */
@@ -1504,6 +1543,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val pub: String
         val contacts: List<Contact>
         val groups: List<Group>
+        val messages: List<Msg>
         try {
             val json = JSONObject(String(data, Charsets.UTF_8))
             if (json.getInt("v") != 1) return "This backup is from a newer version of OFFGRID."
@@ -1512,6 +1552,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             pub = json.getString("pub")
             contacts = storage.decodeContacts(json.getJSONArray("contacts").toString())
             groups = storage.decodeGroups(json.getJSONArray("groups").toString())
+            // the files themselves are not in a backup, so nothing may point at one
+            messages = storage.decodeMessages(json.optJSONArray("messages") ?: JSONArray()).map {
+                if (it.fid == null) it else it.copy(fpath = null, fkey = null, fstate = if (FileState.inFlight(it.fstate)) FileState.FAILED else it.fstate)
+            }
         } catch (e: Exception) {
             return "The backup is damaged."
         }
@@ -1526,6 +1570,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 storage.name = name
                 storage.saveContacts(contacts)
                 storage.saveGroups(groups)
+                storage.saveMessages(messages)
                 Identity.write(app, priv, pub)
             } catch (e: Exception) {
                 error = "Could not write the restored data."
@@ -2226,6 +2271,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (restoring) return
         handler.removeCallbacks(task)
         handler.postDelayed(task, 400)
+        if (task === saveMessages || task === saveContacts || task === saveGroups) backupSoon()
     }
 
     // ------------------------------------------------------------ notifications
@@ -2317,6 +2363,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     companion object {
+        private const val BACKUP_AFTER_MS = 10 * 60_000L
         const val RESYNC_MS = 30_000L
         const val PUBLIC_KEY_SIZE = 65
         const val MAX_REQUESTS = 50

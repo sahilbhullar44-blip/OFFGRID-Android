@@ -30,6 +30,19 @@ object Backup {
         return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(blob)
     }
 
+    fun newSalt(): ByteArray = ByteArray(SALT).also { rng.nextBytes(it) }
+
+    fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int = ITERATIONS): ByteArray = key(passphrase, salt, iterations).encoded
+
+    /** The same text form as [seal], from an already derived key, so the passphrase need not be kept. */
+    fun sealWithKey(key: ByteArray, salt: ByteArray, data: ByteArray): String {
+        val nonce = ByteArray(NONCE).also { rng.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        val blob = salt + nonce + cipher.doFinal(data)
+        return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(blob)
+    }
+
     /** Returns null for a wrong passphrase, a damaged text or text that is not an OFFGRID backup. */
     fun open(passphrase: String, text: String, iterations: Int = ITERATIONS): ByteArray? {
         val t = text.trim()

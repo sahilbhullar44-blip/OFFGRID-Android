@@ -192,7 +192,17 @@ class Storage(private val dir: File) {
 
     fun saveNames(map: Map<String, String>) = write("names.json", JSONObject(map).toString())
 
-    fun loadMessages(): List<Msg> = parse("messages.json") { o ->
+    fun loadMessages(): List<Msg> = parse("messages.json") { o -> msgOf(o) }
+
+    fun decodeMessages(array: JSONArray): List<Msg> = (0 until array.length()).mapNotNull {
+        try {
+            msgOf(array.getJSONObject(it))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun msgOf(o: JSONObject): Msg =
         Msg(
             o.getString("id"), o.getString("c"), o.getString("t"),
             o.getBoolean("o"), o.getLong("ts"), o.getBoolean("d"),
@@ -215,10 +225,10 @@ class Storage(private val dir: File) {
             qt = if (o.has("qt")) o.getString("qt") else null,
             reactions = o.optJSONObject("r")?.let { r -> r.keys().asSequence().associateWith { k -> r.getString(k) } } ?: emptyMap(),
         )
-    }
 
-    fun saveMessages(list: List<Msg>) = write(
-        "messages.json",
+    fun saveMessages(list: List<Msg>) = write("messages.json", encodeMessages(list).toString())
+
+    fun encodeMessages(list: List<Msg>): JSONArray =
         JSONArray().also { arr ->
             list.forEach {
                 arr.put(
@@ -248,8 +258,7 @@ class Storage(private val dir: File) {
                         },
                 )
             }
-        }.toString(),
-    )
+        }
 
     fun loadAlerts(): List<SosAlert> = parse("alerts.json") { o ->
         SosAlert(

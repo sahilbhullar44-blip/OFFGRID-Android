@@ -125,8 +125,23 @@ class BleTransport(
         handler.post {
             if (fast == on) return@post
             fast = on
-            if (!running) return@post
-            val adapter = manager.adapter ?: return@post
+            restartSoon()
+        }
+    }
+
+    private var scanStartedAt = 0L
+    private val restart = Runnable { restartRadio() }
+
+    /** Android stops giving results to an app that starts scanning more than 5 times in 30 s, so restarts are spaced out. */
+    private fun restartSoon() {
+        handler.removeCallbacks(restart)
+        val wait = scanStartedAt + SCAN_GAP_MS - SystemClock.elapsedRealtime()
+        handler.postDelayed(restart, wait.coerceAtLeast(0L))
+    }
+
+    private fun restartRadio() {
+            if (!running) return
+            val adapter = manager.adapter ?: return
             try {
                 adapter.bluetoothLeScanner?.stopScan(scanCallback)
             } catch (e: Exception) {
@@ -143,7 +158,6 @@ class BleTransport(
             } catch (e: Exception) {
                 Log.w(TAG, "restart for speed", e)
             }
-        }
     }
 
     fun start() {
@@ -378,6 +392,7 @@ class BleTransport(
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()
         val settings = ScanSettings.Builder().setScanMode(if (fast) ScanSettings.SCAN_MODE_LOW_LATENCY else ScanSettings.SCAN_MODE_BALANCED).build()
         scanner.startScan(listOf(filter), settings, scanCallback)
+        scanStartedAt = SystemClock.elapsedRealtime()
     }
 
     private val scanCallback = object : ScanCallback() {
@@ -675,6 +690,8 @@ class BleTransport(
         override fun run() {
             if (!running) return
             val now = System.currentTimeMillis()
+            // a scan left running for half an hour is slowed to almost nothing by Android: start it afresh before that
+            if (SystemClock.elapsedRealtime() - scanStartedAt > SCAN_REFRESH_MS) restartSoon()
             for (link in links.values.toList()) {
                 // a write that has not finished for this long means the socket is stuck
                 link.pipe?.let { if (it.writingSince != 0L && now - it.writingSince > STUCK_WRITE_MS) it.close() }
@@ -870,6 +887,8 @@ class BleTransport(
         const val MAX_QUEUE = 600
         const val FLAG_FIRST = 1
         const val FLAG_LAST = 2
+        const val SCAN_GAP_MS = 7_000L
+        const val SCAN_REFRESH_MS = 25 * 60_000L
         const val STUCK_WRITE_MS = 15_000L
         const val SEND_TIMEOUT_MS = 1500L
         const val CONNECT_TIMEOUT_MS = 20_000L
