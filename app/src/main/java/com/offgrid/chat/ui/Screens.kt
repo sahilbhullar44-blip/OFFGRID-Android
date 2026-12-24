@@ -2522,7 +2522,7 @@ private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
     }
 }
 
-private val reactionChoices = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+internal val reactionChoices = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 private val seenBlue = Color(0xFF34B7F1)
 
 @Composable
@@ -3163,12 +3163,12 @@ private val guideTopics = listOf(
     GuideTopic(
         "Stories",
         listOf(
-            "Open the Stories tab. Tap the camera button: take a photo (front or back camera, with flash), choose up to 10 from the gallery, or tap Text to write on a colour with emoji from your keyboard. Each photo can have its own caption. A story lasts 24 hours.",
+            "Open the Stories tab. Tap the camera button: take a photo (front or back camera, with flash), choose up to 10 photos or videos from the gallery (only the first 30 seconds of a video are used; the camera takes photos only), or tap Text to write on a colour with emoji from your keyboard. Each photo or video can have its own caption. A story lasts 24 hours.",
             "While watching, tap the right side for the next one, the left side to go back, and hold to pause. Type in Reply to answer in chat.",
             "Only your saved contacts can see it, and only after their phone has been within Bluetooth range of yours. Stories are not relayed through other phones. They must have saved you as a contact too.",
-            "For photo stories both phones need Wi-Fi and Bluetooth on, and the file permissions given.",
-            "Open My story and tap the eye to see how many viewed it and who, with a heart next to those who liked it. The story waits while the list is open; drag the top of the list up to make it taller. You can delete it there too; deleting also removes it from contacts once the delete reaches them.",
-            "Tap the heart under a contact's story to like it.",
+            "For photo and video stories both phones need Wi-Fi and Bluetooth on, and the file permissions given.",
+            "Open My story and tap the eye to see how many viewed it and who, with the emoji next to those who reacted. The story waits while the list is open; drag the top of the list up to make it taller. You can delete it there too; deleting also removes it from contacts once the delete reaches them.",
+            "Tap an emoji under a contact's story to react. It also appears in your chat with them. Tap the same emoji again to take the reaction off the story (the chat message stays; delete it there if you like).",
             "Everyone needs the latest version: an older one shows a story as strange text in the chat.",
         ),
     ),

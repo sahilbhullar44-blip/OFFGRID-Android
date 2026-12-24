@@ -51,6 +51,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.offgrid.chat.data.StoryCenter
 import com.offgrid.chat.data.Repository
 import com.offgrid.chat.mesh.Envelope
 import kotlinx.coroutines.Dispatchers
@@ -165,6 +166,13 @@ internal fun PhotoStoryComposer(
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             preview(repo, current, 1280)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+            if (repo.stories.isVideo(current)) {
+                Text(
+                    "\u25B6 Video \u00b7 first ${StoryCenter.VIDEO_MS / 1000} seconds", fontSize = 14.sp, color = Color.White,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
         }
         LazyRow(
             Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -191,7 +199,7 @@ internal fun PhotoStoryComposer(
             TextField(
                 value = captions[current].orEmpty(),
                 onValueChange = { if (fits(it)) captions[current] = it },
-                placeholder = { Text("Caption for this photo") },
+                placeholder = { Text("Add a caption") },
                 colors = fieldColors(),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.weight(1f),

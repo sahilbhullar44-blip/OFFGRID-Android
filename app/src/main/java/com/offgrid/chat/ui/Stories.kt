@@ -1,6 +1,18 @@
 package com.offgrid.chat.ui
 
+import android.content.Context
 import android.graphics.BitmapFactory
+import android.view.TextureView
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.key
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -59,7 +71,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,7 +99,6 @@ private fun storyTime(ts: Long) = SimpleDateFormat("HH:mm", Locale.getDefault())
 @Composable
 fun StoriesScreen(repo: Repository, onFullScreen: (Boolean) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val all by repo.stories.stories.collectAsState()
     val contacts by repo.contacts.collectAsState()
     val names = remember(contacts) { contacts.associate { it.idHex to it.name } }
@@ -101,11 +111,11 @@ fun StoriesScreen(repo: Repository, onFullScreen: (Boolean) -> Unit) {
     fun take(more: List<Uri>) {
         if (more.isEmpty()) return
         val all = (photos + more).distinct()
-        if (all.size > StoryCenter.MAX_PER_PERSON) say("At most ${StoryCenter.MAX_PER_PERSON} photos at a time")
+        if (all.size > StoryCenter.MAX_PER_PERSON) say("At most ${StoryCenter.MAX_PER_PERSON} at a time")
         photos = all.take(StoryCenter.MAX_PER_PERSON)
         shooting = false
     }
-    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { take(it) }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { take(it) }
     fun clearShots() {
         File(context.cacheDir, "camera").listFiles()?.forEach { it.delete() }
     }
@@ -145,7 +155,7 @@ fun StoriesScreen(repo: Repository, onFullScreen: (Boolean) -> Unit) {
     if (shooting) {
         StoryCamera(
             onPhoto = { take(listOf(it)) },
-            onGallery = { gallery.launch("image/*") },
+            onGallery = { gallery.launch(arrayOf("image/*", "video/*")) },
             onText = {
                 shooting = false
                 writing = true
@@ -167,14 +177,7 @@ fun StoriesScreen(repo: Repository, onFullScreen: (Boolean) -> Unit) {
             onShare = { chosen ->
                 photos = emptyList()
                 captions.clear()
-                scope.launch {
-                    val failed = withContext(Dispatchers.IO) {
-                        val n = chosen.count { (uri, words) -> repo.stories.postPhoto(uri, words) != null }
-                        clearShots()
-                        n
-                    }
-                    say(if (failed == 0) "Story shared" else "$failed photo(s) could not be added")
-                }
+                postStories(context.applicationContext, repo, chosen)
             },
         )
         return
@@ -218,6 +221,32 @@ fun StoriesScreen(repo: Repository, onFullScreen: (Boolean) -> Unit) {
     }
 }
 
+/** Outlives the screen: making a video small takes a while, and the person may switch tabs meanwhile. */
+private val postScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+private fun postStories(context: Context, repo: Repository, chosen: List<Pair<Uri, String>>) {
+    fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    postScope.launch {
+        if (chosen.any { repo.stories.isVideo(it.first) }) say("Preparing the video\u2026")
+        var failed = 0
+        for ((uri, words) in chosen) {
+            val error = if (repo.stories.isVideo(uri)) {
+                val out = File(context.cacheDir, "story_${System.currentTimeMillis()}.mp4")
+                try {
+                    if (!storyVideo(context, uri, out, StoryCenter.VIDEO_MS)) "no" else withContext(Dispatchers.IO) { repo.stories.postVideo(out, words) }
+                } finally {
+                    out.delete()
+                }
+            } else {
+                withContext(Dispatchers.IO) { repo.stories.postPhoto(uri, words) }
+            }
+            if (error != null) failed++
+        }
+        withContext(Dispatchers.IO) { File(context.cacheDir, "camera").listFiles()?.forEach { it.delete() } }
+        say(if (failed == 0) "Story shared" else "$failed item(s) could not be added")
+    }
+}
+
 @Composable
 private fun SectionTitle(text: String) {
     Text(text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp))
@@ -242,9 +271,9 @@ private fun StoryAvatar(title: String, list: List<Story>, plus: Boolean, onPlus:
     val fresh = MaterialTheme.colorScheme.primary
     val old = MaterialTheme.colorScheme.outline
     val last = list.lastOrNull()
-    val thumb by produceState<ImageBitmap?>(null, last?.path) {
+    val thumb by produceState<ImageBitmap?>(null, last?.thumb) {
         value = withContext(Dispatchers.IO) {
-            last?.path?.let { BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = 8 })?.asImageBitmap() }
+            last?.thumb?.let { BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = 8 })?.asImageBitmap() }
         }
     }
     Box(Modifier.size(54.dp)) {
@@ -323,8 +352,30 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
     LaunchedEffect(story.id, story.path) { if (!story.photo || story.path != null) repo.stories.markSeen(story.id) }
     val picture by produceState<ImageBitmap?>(null, story.path) {
         value = null
-        value = withContext(Dispatchers.IO) { story.path?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
+        value = withContext(Dispatchers.IO) { story.path?.takeIf { !story.video }?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
     }
+    // A video has its own player; the bar above follows it instead of a timer.
+    val player = remember(story.id, story.path) {
+        story.path?.takeIf { story.video }?.let { path ->
+            ExoPlayer.Builder(context).build().apply {
+                setAudioAttributes(AudioAttributes.DEFAULT, true)
+                setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+                prepare()
+            }
+        }
+    }
+    DisposableEffect(player) { onDispose { player?.release() } }
+    var shape by remember(player) { mutableStateOf(9f / 16f) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) shape = videoSize.width.toFloat() / videoSize.height
+            }
+        }
+        player?.addListener(listener)
+        onDispose { player?.removeListener(listener) }
+    }
+    val waiting = story.photo && (if (story.video) player == null else picture == null)
     fun place() = shownList.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
     fun next() {
         val n = place()
@@ -338,8 +389,19 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
     val tallest = (screen - 220).coerceAtLeast(240).toFloat()
     var sheet by remember { mutableStateOf(320f) } // height of the viewer list, dragged by its top
     LaunchedEffect(story.id) { progress = 0f }
-    LaunchedEffect(story.id, held, typing, showViews, picture == null) {
-        if (held || typing || showViews || (story.photo && picture == null)) return@LaunchedEffect
+    LaunchedEffect(story.id, held, typing, showViews, waiting, player) {
+        val paused = held || typing || showViews || waiting
+        player?.playWhenReady = !paused
+        if (paused) return@LaunchedEffect
+        if (player != null) {
+            // a video this phone cannot play is passed over instead of standing still
+            while (player.playbackState != Player.STATE_ENDED && player.playerError == null) {
+                delay(50)
+                if (player.duration > 0) progress = player.currentPosition.toFloat() / player.duration
+            }
+            next()
+            return@LaunchedEffect
+        }
         while (progress < 1f) {
             delay(50)
             progress += 50f / STORY_SHOW_MS
@@ -364,8 +426,29 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                 }
                 if (story.mine) TextButton(onClick = { repo.stories.delete(story.id) }) { Text("Delete", color = Color.White) }
             }
-            Box(
-                Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (player != null) {
+                    key(player) {
+                        AndroidView(
+                            factory = { TextureView(it).also { view -> player.setVideoTextureView(view) } },
+                            modifier = Modifier.aspectRatio(shape),
+                        )
+                    }
+                } else if (story.photo) {
+                    val shown = picture
+                    if (shown != null) {
+                        Image(shown, contentDescription = story.text, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Text(
+                            "Getting the ${if (story.video) "video" else "photo"}\u2026\nKeep the phones close, with Wi-Fi on in both.",
+                            fontSize = 15.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.padding(24.dp),
+                        )
+                    }
+                } else {
+                    Text(story.text, fontSize = 28.sp, lineHeight = 36.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.padding(24.dp))
+                }
+                // on top, so taps work over the video too
+                Box(Modifier.fillMaxSize().pointerInput(Unit) {
                     detectTapGestures(
                         onPress = {
                             held = true
@@ -377,22 +460,7 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                             if (showViews) showViews = false else if (it.x < size.width / 3) previous() else next()
                         },
                     )
-                },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (story.photo) {
-                    val shown = picture
-                    if (shown != null) {
-                        Image(shown, contentDescription = story.text, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                    } else {
-                        Text(
-                            "Getting the photo\u2026\nKeep the phones close, with Wi-Fi on in both.",
-                            fontSize = 15.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.padding(24.dp),
-                        )
-                    }
-                } else {
-                    Text(story.text, fontSize = 28.sp, lineHeight = 36.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.padding(24.dp))
-                }
+                })
             }
             if (story.photo && story.text.isNotEmpty()) {
                 Text(story.text, fontSize = 16.sp, textAlign = TextAlign.Center, color = Color.White, modifier = Modifier.fillMaxWidth().padding(12.dp))
@@ -407,7 +475,10 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                     EyeIcon(Color.White)
                     Spacer(Modifier.size(8.dp))
                     Text("${story.views.size}", fontSize = 17.sp, color = Color.White)
-                    if (story.likes.isNotEmpty()) Text("   \u2665 ${story.likes.size}", fontSize = 17.sp, color = Color.White)
+                    if (story.reactions.isNotEmpty()) {
+                        val kinds = story.reactions.values.distinct().take(3).joinToString("")
+                        Text("   $kinds ${story.reactions.size}", fontSize = 17.sp, color = Color.White)
+                    }
                 }
                 if (showViews) {
                     BackHandler { showViews = false }
@@ -432,17 +503,40 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                             if (story.views.isEmpty()) {
                                 item { Text("No views yet", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp)) }
                             }
-                            // those who liked it first
-                            items(story.views.toList().sortedByDescending { it in story.likes }) { id ->
+                            // those who reacted first
+                            items(story.views.toList().sortedByDescending { it in story.reactions }) { id ->
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                                     Text(names[id] ?: "Removed contact", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                                    if (id in story.likes) Text("\u2665", fontSize = 17.sp, color = LIKE_RED)
+                                    story.reactions[id]?.let { Text(it, fontSize = 18.sp) }
                                 }
                             }
                         }
                     }
                 }
             } else {
+                // The reaction goes to the author's viewer list, and into the chat with them (once for each emoji).
+                fun quoted() = Repository.Quote(
+                    story.authorId,
+                    Envelope.fitUtf8("Story: ${story.text.ifBlank { if (story.video) "video" else "photo" }}", Envelope.MAX_QUOTE_BYTES),
+                )
+                fun react(emoji: String) {
+                    val take = story.reaction == emoji
+                    repo.stories.react(story.id, if (take) "" else emoji)
+                    if (!take && emoji !in story.told) {
+                        repo.sendMessage(story.authorId, emoji, quote = quoted())
+                        Toast.makeText(context, "Reaction sent", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    reactionChoices.forEach { emoji ->
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape)
+                                .background(if (story.reaction == emoji) Color.White.copy(alpha = 0.3f) else Color.Transparent)
+                                .clickable { react(emoji) },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(emoji, fontSize = 24.sp) }
+                    }
+                }
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextField(
                         value = reply,
@@ -452,18 +546,10 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.weight(1f).onFocusChanged { typing = it.isFocused },
                     )
-                    TextButton(onClick = { repo.stories.toggleLike(story.id) }) {
-                        Text(
-                            if (story.liked) "\u2665" else "\u2661", fontSize = 28.sp, color = if (story.liked) LIKE_RED else Color.White,
-                            modifier = Modifier.semantics { contentDescription = if (story.liked) "Unlike" else "Like" },
-                        )
-                    }
                     TextButton(
                         enabled = reply.isNotBlank(),
                         onClick = {
-                            val about = story.text.ifBlank { "photo" }
-                            val quote = Repository.Quote(story.authorId, Envelope.fitUtf8("Story: $about", Envelope.MAX_QUOTE_BYTES))
-                            repo.sendMessage(story.authorId, reply, quote = quote)
+                            repo.sendMessage(story.authorId, reply, quote = quoted())
                             reply = ""
                             Toast.makeText(context, "Reply sent", Toast.LENGTH_SHORT).show()
                             onClose()
@@ -475,7 +561,6 @@ private fun StoryViewer(repo: Repository, list: List<Story>, title: String, name
 }
 
 private const val STORY_SHOW_MS = 5_000f
-private val LIKE_RED = Color(0xFFE53935)
 
 @Composable
 private fun EyeIcon(tint: Color) {

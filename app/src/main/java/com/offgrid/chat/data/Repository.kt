@@ -1950,7 +1950,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 true
             }
             is Envelope.StoryNote -> {
-                if (contact != null) handler.post { stories.onNote(contact, body.kind, body.storyId) }
+                if (contact != null) handler.post { stories.onNote(contact, body.kind, body.storyId, body.emoji) }
                 true
             }
             is Envelope.FileShare -> {

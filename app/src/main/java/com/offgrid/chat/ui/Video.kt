@@ -96,6 +96,23 @@ private fun readVideo(context: Context, uri: Uri): VideoInfo? {
     }
 }
 
+/** The first [clipMs] of a video, small enough for a story. Main thread only. False if this phone cannot read it. */
+internal suspend fun storyVideo(context: Context, uri: Uri, out: File, clipMs: Long): Boolean = try {
+    val video = withContext(Dispatchers.IO) { readVideo(context, uri) }
+    if (video == null) {
+        false
+    } else {
+        val side = minOf(480, video.width, video.height) / 2 * 2
+        compress(context, video, Quality("", side, 900_000), out, {}, clipMs)
+        true
+    }
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    FileLog.add("story", null, "could not prepare the video: $e")
+    false
+}
+
 /** Sends a picked file. For a video larger than 720p it first asks which quality to send, like other chat apps. */
 @Composable
 fun rememberFileSender(repo: Repository, chatId: String): (Uri) -> Unit {
@@ -319,7 +336,7 @@ object VideoJobs {
 }
 
 /** Re-encodes on this phone (H.264, HDR turned into normal colours so older phones can play it). Main thread only. */
-private suspend fun compress(context: Context, video: VideoInfo, q: Quality, out: File, onProgress: (Int) -> Unit) {
+private suspend fun compress(context: Context, video: VideoInfo, q: Quality, out: File, onProgress: (Int) -> Unit, clipMs: Long? = null) {
     val result = CompletableDeferred<Unit>()
     val height = if (video.width >= video.height) q.shortSide else (q.shortSide.toLong() * video.height / video.width).toInt() / 2 * 2
     val encoder = DefaultEncoderFactory.Builder(context)
@@ -339,7 +356,9 @@ private suspend fun compress(context: Context, video: VideoInfo, q: Quality, out
             }
         })
         .build()
-    val item = EditedMediaItem.Builder(MediaItem.fromUri(video.uri))
+    val source = MediaItem.Builder().setUri(video.uri)
+    if (clipMs != null) source.setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(clipMs).build())
+    val item = EditedMediaItem.Builder(source.build())
         .setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(height))))
         .build()
     val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import com.offgrid.chat.crypto.Crypto
@@ -18,7 +19,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-/** One story: a short text, or a photo with an optional caption. It disappears 24 hours after it was made. */
+/** One story: a short text, or a photo or short video with an optional caption. It disappears 24 hours after it was made. */
 data class Story(
     val id: String,
     /** Node id of who made it; [mine] stories carry this phone's id. */
@@ -39,11 +40,18 @@ data class Story(
     val views: Set<String> = emptySet(),
     /** Text stories: background colour, 0 for automatic. */
     val style: Int = 0,
-    /** Mine: contacts who liked it. */
-    val likes: Set<String> = emptySet(),
-    /** Incoming: I liked it. */
-    val liked: Boolean = false,
+    /** Mine: the emoji each contact reacted with. */
+    val reactions: Map<String, String> = emptyMap(),
+    /** Incoming: my reaction, empty for none. */
+    val reaction: String = "",
+    /** Incoming: reactions already written into the chat, so tapping again does not repeat them. */
+    val told: Set<String> = emptySet(),
+    /** A short video; [photo] is also true, as both are a file fetched from the author. */
+    val video: Boolean = false,
 ) {
+    /** The still picture of this story on this phone. */
+    val thumb: String? get() = if (video) path?.removeSuffix(".mp4")?.plus(".jpg") else path
+
     fun expired(now: Long = System.currentTimeMillis()) = now - ts >= LIFE_MS
 
     companion object {
@@ -102,6 +110,7 @@ class StoryCenter(
     private fun sealedFile(id: String) = File(media, "$id.enc")
     private fun pictureFile(id: String) = File(media, "$id.jpg")
     private fun partFile(id: String) = File(media, "$id.part")
+    private fun videoFile(id: String) = File(media, "$id.mp4")
 
     /** Offers my stories to contacts in range that do not have them yet, and throws away old ones. */
     fun tick() {
@@ -112,7 +121,7 @@ class StoryCenter(
         val targets = host.contacts().filter { it.idHex in near && it.idHex !in blocked }
         // newest first, so what was just shared is not stuck behind older photos
         _stories.value.filter { it.mine }.sortedByDescending { it.ts }.forEach { s ->
-            val plain = Envelope.encodeStory(Hex.decode(s.id), s.ts, s.size, s.key?.let { Hex.decode(it) }, s.text, s.style)
+            val plain = Envelope.encodeStory(Hex.decode(s.id), s.ts, s.size, s.key?.let { Hex.decode(it) }, s.text, s.style, s.video)
             // not every round: repeating it too often crowds out chat messages on the radio
             targets.filter { it.idHex !in s.got && now - (offered["${s.id}|${it.idHex}"] ?: 0L) >= OFFER_AGAIN_MS }.forEach {
                 offered["${s.id}|${it.idHex}"] = now
@@ -160,6 +169,59 @@ class StoryCenter(
         return null
     }
 
+    /** [file] is the already shortened MP4. Slow: call away from the main thread. */
+    fun postVideo(file: File, caption: String): String? {
+        if (file.length() == 0L) return "Could not read that video."
+        if (file.length() > MAX_VIDEO_BYTES) return "That video is too big for a story."
+        val id = Crypto.randomBytes(Envelope.FILE_ID_SIZE)
+        val idHex = Hex.encode(id)
+        val key = Crypto.randomBytes(Envelope.FILE_KEY_SIZE)
+        val size: Long
+        try {
+            val bytes = file.readBytes()
+            size = bytes.size.toLong()
+            videoFile(idHex).writeBytes(bytes)
+            sealedFile(idHex).writeBytes(Crypto.seal(key, bytes, id + Hex.decode(host.myId)))
+            makeThumb(idHex)
+        } catch (_: Exception) {
+            deleteFiles(idHex)
+            return "Not enough space on this phone."
+        }
+        handler.post {
+            add(
+                Story(
+                    idHex, host.myId, mine = true, ts = System.currentTimeMillis(),
+                    text = Envelope.fitUtf8(caption.trim(), Envelope.MAX_STORY_BYTES), photo = true,
+                    size = size, key = Hex.encode(key), path = videoFile(idHex).absolutePath, video = true,
+                ),
+            )
+        }
+        return null
+    }
+
+    /** A first frame for the round picture in the list. */
+    private fun makeThumb(id: String) {
+        val frame = frame { it.setDataSource(videoFile(id).absolutePath) } ?: return
+        try {
+            pictureFile(id).outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun frame(source: (MediaMetadataRetriever) -> Unit): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            source(r)
+            r.getFrameAtTime(0)
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        } finally {
+            r.release()
+        }
+    }
+
     fun delete(id: String) {
         handler.post {
             val s = find(id) ?: return@post
@@ -181,14 +243,15 @@ class StoryCenter(
         }
     }
 
-    fun toggleLike(id: String) {
+    /** React to a contact's story; an empty [emoji] takes the reaction back. */
+    fun react(id: String, emoji: String) {
         handler.post {
             val s = find(id) ?: return@post
-            if (s.mine) return@post
+            if (s.mine || s.reaction == emoji) return@post
             val author = host.contacts().firstOrNull { it.idHex == s.authorId } ?: return@post
-            val like = !s.liked
-            change(id) { it.copy(liked = like) }
-            host.sendKept(author, Envelope.encodeStoryNote(if (like) Envelope.STORY_LIKE else Envelope.STORY_UNLIKE, Hex.decode(id)))
+            change(id) { it.copy(reaction = emoji, told = if (emoji.isEmpty()) it.told else it.told + emoji) }
+            val kind = if (emoji.isEmpty()) Envelope.STORY_UNLIKE else Envelope.STORY_LIKE
+            host.sendKept(author, Envelope.encodeStoryNote(kind, Hex.decode(id), emoji))
         }
     }
 
@@ -204,10 +267,10 @@ class StoryCenter(
         val now = System.currentTimeMillis()
         // a phone with a wrong clock cannot make a story live longer than a day here
         val ts = minOf(body.ts, now)
-        if (now - ts >= Story.LIFE_MS || body.size > MAX_PHOTO_BYTES) return
+        if (now - ts >= Story.LIFE_MS || body.size > if (body.video) MAX_VIDEO_BYTES else MAX_PHOTO_BYTES) return
         var s = find(id)
         if (s == null) {
-            s = Story(id, from.idHex, mine = false, ts = ts, text = body.text, photo = body.key != null, size = body.size, key = body.key?.let { Hex.encode(it) }, style = body.style)
+            s = Story(id, from.idHex, mine = false, ts = ts, text = body.text, photo = body.key != null, size = body.size, key = body.key?.let { Hex.encode(it) }, style = body.style, video = body.video)
             add(s)
             FileLog.add("story", id, "new story from ${from.idHex.take(6)}, photo=${s.photo}, can fetch now=${host.canTransfer()}")
         }
@@ -240,7 +303,7 @@ class StoryCenter(
         if (id in fetching) giveUpLater(id)
     }
 
-    fun onNote(from: Contact, kind: Byte, storyId: ByteArray) {
+    fun onNote(from: Contact, kind: Byte, storyId: ByteArray, emoji: String = "") {
         val id = Hex.encode(storyId)
         val s = find(id) ?: return
         if (kind == Envelope.STORY_DELETE) {
@@ -252,9 +315,9 @@ class StoryCenter(
             Envelope.STORY_GOT -> change(id) { it.copy(got = it.got + from.idHex) }
             Envelope.STORY_VIEW -> change(id) { it.copy(got = it.got + from.idHex, views = it.views + from.idHex) }
             Envelope.STORY_LIKE -> change(id) {
-                it.copy(got = it.got + from.idHex, views = it.views + from.idHex, likes = it.likes + from.idHex)
+                it.copy(got = it.got + from.idHex, views = it.views + from.idHex, reactions = it.reactions + (from.idHex to emoji))
             }
-            Envelope.STORY_UNLIKE -> change(id) { it.copy(likes = it.likes - from.idHex) }
+            Envelope.STORY_UNLIKE -> change(id) { it.copy(reactions = it.reactions - from.idHex) }
             Envelope.STORY_WANT -> {
                 if (!s.photo || !host.canTransfer() || !sealedFile(id).exists()) return
                 // A phone fetches one photo at a time, so asking for this one means it gave up on any other.
@@ -320,9 +383,11 @@ class StoryCenter(
         }
         encrypted.delete()
         if (s == null || plain == null) return
-        pictureFile(id).writeBytes(plain)
-        change(id) { it.copy(path = pictureFile(id).absolutePath) }
-        FileLog.add("story", id, "photo is here")
+        val target = if (s.video) videoFile(id) else pictureFile(id)
+        target.writeBytes(plain)
+        if (s.video) makeThumb(id)
+        change(id) { it.copy(path = target.absolutePath) }
+        FileLog.add("story", id, if (s.video) "video is here" else "photo is here")
         val author = host.contacts().firstOrNull { it.idHex == s.authorId } ?: return
         host.sendNow(author, Envelope.encodeStoryNote(Envelope.STORY_GOT, Hex.decode(id)))
     }
@@ -371,6 +436,7 @@ class StoryCenter(
         sealedFile(id).delete()
         pictureFile(id).delete()
         partFile(id).delete()
+        videoFile(id).delete()
     }
 
     private fun save() {
@@ -379,8 +445,8 @@ class StoryCenter(
             arr.put(
                 JSONObject().put("id", it.id).put("author", it.authorId).put("mine", it.mine).put("ts", it.ts)
                     .put("text", it.text).put("photo", it.photo).put("size", it.size).put("key", it.key ?: "")
-                    .put("path", it.path ?: "").put("seen", it.seen).put("style", it.style).put("liked", it.liked)
-                    .put("likes", JSONArray(it.likes.toList()))
+                    .put("path", it.path ?: "").put("seen", it.seen).put("style", it.style).put("reaction", it.reaction)
+                    .put("reactions", JSONObject(it.reactions)).put("told", JSONArray(it.told.toList())).put("video", it.video)
                     .put("got", JSONArray(it.got.toList())).put("views", JSONArray(it.views.toList())),
             )
         }
@@ -405,7 +471,11 @@ class StoryCenter(
                     o.getBoolean("photo"), o.getLong("size"), o.getString("key").ifEmpty { null },
                     o.getString("path").ifEmpty { null }, o.getBoolean("seen"),
                     set(o.getJSONArray("got")), set(o.getJSONArray("views")), o.optInt("style", 0),
-                    o.optJSONArray("likes")?.let { set(it) }.orEmpty(), o.optBoolean("liked"),
+                    // hearts saved by an earlier version count as reactions
+                    o.optJSONObject("reactions")?.let { r -> r.keys().asSequence().associateWith { r.getString(it) } }
+                        ?: o.optJSONArray("likes")?.let { set(it) }.orEmpty().associateWith { Envelope.HEART },
+                    o.optString("reaction", if (o.optBoolean("liked")) Envelope.HEART else ""),
+                    o.optJSONArray("told")?.let { set(it) }.orEmpty(), o.optBoolean("video"),
                 )
             }.filter { !it.expired() }
         }
@@ -421,7 +491,18 @@ class StoryCenter(
     }
 
     /** The photo turned the right way up, at most [side] pixels on its long side. Slow: not for the main thread. */
-    fun preview(uri: Uri, side: Int): Bitmap? = try {
+    fun preview(uri: Uri, side: Int): Bitmap? = if (isVideo(uri)) {
+        frame { it.setDataSource(app, uri) }?.let {
+            val scale = minOf(1f, side.toFloat() / maxOf(it.width, it.height))
+            Bitmap.createScaledBitmap(it, (it.width * scale).toInt().coerceAtLeast(1), (it.height * scale).toInt().coerceAtLeast(1), true)
+        }
+    } else {
+        picture(uri, side)
+    }
+
+    fun isVideo(uri: Uri) = app.contentResolver.getType(uri)?.startsWith("video/") == true
+
+    private fun picture(uri: Uri, side: Int): Bitmap? = try {
         fun open() = app.contentResolver.openInputStream(uri)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -453,6 +534,8 @@ class StoryCenter(
     companion object {
         const val MAX_SIDE = 1280
         const val MAX_PHOTO_BYTES = 3_000_000L
+        const val MAX_VIDEO_BYTES = 10_000_000L
+        const val VIDEO_MS = 30_000L
         const val MAX_PER_PERSON = 10
         const val TICK_MS = 10_000L
         const val FETCH_MS = 30_000L

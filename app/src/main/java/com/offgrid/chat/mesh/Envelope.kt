@@ -48,6 +48,9 @@ object Envelope {
     const val STORY_LIKE: Byte = 28
     const val STORY_UNLIKE: Byte = 29
     const val MAX_STORY_BYTES = 280
+    const val MAX_EMOJI_BYTES = 16
+    const val HEART = "\u2764\uFE0F"
+    private const val VIDEO_MARK = 1L shl 32
     const val MAX_QUOTE_BYTES = 60
     const val MAX_PERSON_NAME_BYTES = 96
     const val FILE_KEY_SIZE = 32
@@ -135,23 +138,29 @@ object Envelope {
      * A story, sent by its author straight to a saved contact in range. [key] is null for a text story; for a photo it is
      * the one-time key of the picture, and [size] its plain size.
      */
-    class Story(val storyId: ByteArray, val ts: Long, val size: Long, val key: ByteArray?, val text: String, val style: Int = 0) : Body
+    class Story(val storyId: ByteArray, val ts: Long, val size: Long, val key: ByteArray?, val text: String, val style: Int = 0, val video: Boolean = false) : Body
 
     /** "I have your story", "I saw it", "send me the photo", "I removed it". */
-    class StoryNote(val kind: Byte, val storyId: ByteArray) : Body
+    class StoryNote(val kind: Byte, val storyId: ByteArray, val emoji: String = "") : Body
 
-    fun encodeStory(storyId: ByteArray, ts: Long, size: Long, key: ByteArray?, text: String, style: Int = 0): ByteArray {
+    fun encodeStory(storyId: ByteArray, ts: Long, size: Long, key: ByteArray?, text: String, style: Int = 0, video: Boolean = false): ByteArray {
         require(storyId.size == FILE_ID_SIZE && size >= 0 && (key == null || key.size == FILE_KEY_SIZE))
-        val head = java.nio.ByteBuffer.allocate(16).putLong(ts).putLong(size).array()
+        // A video is marked inside the size. Apps without video stories see a size far too big and skip it quietly.
+        val head = java.nio.ByteBuffer.allocate(16).putLong(ts).putLong(if (video) size or VIDEO_MARK else size).array()
         // lowest bit: a photo follows; the other bits: the background colour of a text story
         val flags = (style.coerceIn(0, 127) shl 1) or (if (key == null) 0 else 1)
         return byteArrayOf(STORY) + storyId + head + byteArrayOf(flags.toByte()) + (key ?: ByteArray(0)) +
             fitUtf8(text, MAX_STORY_BYTES).toByteArray(Charsets.UTF_8)
     }
 
-    fun encodeStoryNote(kind: Byte, storyId: ByteArray): ByteArray {
+    /**
+     * A reaction other than the heart travels as a longer STORY_LIKE: apps that do not know reactions drop it quietly
+     * (a new message type would show up in their chat as strange text).
+     */
+    fun encodeStoryNote(kind: Byte, storyId: ByteArray, emoji: String = ""): ByteArray {
         require(storyId.size == FILE_ID_SIZE)
-        return byteArrayOf(kind) + storyId
+        val extra = if (kind == STORY_LIKE && emoji != HEART) fitUtf8(emoji, MAX_EMOJI_BYTES) else ""
+        return byteArrayOf(kind) + storyId + extra.toByteArray(Charsets.UTF_8)
     }
 
     /** Sent back to whoever tried to add us to a group when we blocked them. */
@@ -335,12 +344,18 @@ object Envelope {
                 val photo = flags and 1 == 1
                 val start = fixed + if (photo) FILE_KEY_SIZE else 0
                 if (size < 0 || plain.size < start || plain.size - start > MAX_STORY_BYTES) return null
+                val video = photo && size and VIDEO_MARK != 0L
                 Story(
-                    plain.copyOfRange(1, 1 + FILE_ID_SIZE), ts, size, if (photo) plain.copyOfRange(fixed, start) else null,
-                    String(plain, start, plain.size - start, Charsets.UTF_8), flags ushr 1,
+                    plain.copyOfRange(1, 1 + FILE_ID_SIZE), ts, if (video) size and VIDEO_MARK.inv() else size,
+                    if (photo) plain.copyOfRange(fixed, start) else null,
+                    String(plain, start, plain.size - start, Charsets.UTF_8), flags ushr 1, video,
                 )
             }
-            STORY_GOT, STORY_VIEW, STORY_WANT, STORY_DELETE, STORY_LIKE, STORY_UNLIKE ->
+            STORY_LIKE -> if (plain.size !in 1 + FILE_ID_SIZE..1 + FILE_ID_SIZE + MAX_EMOJI_BYTES) null else {
+                val at = 1 + FILE_ID_SIZE
+                StoryNote(plain[0], plain.copyOfRange(1, at), if (plain.size == at) HEART else String(plain, at, plain.size - at, Charsets.UTF_8))
+            }
+            STORY_GOT, STORY_VIEW, STORY_WANT, STORY_DELETE, STORY_UNLIKE ->
                 if (plain.size != 1 + FILE_ID_SIZE) null else StoryNote(plain[0], plain.copyOfRange(1, plain.size))
             FILE_SHARE -> if (plain.size != 1 + FILE_ID_SIZE) null else FileShare(plain.copyOfRange(1, plain.size))
             FILE_HAVE -> if (plain.size != 1 + FILE_ID_SIZE) null else FileHave(plain.copyOfRange(1, plain.size))
