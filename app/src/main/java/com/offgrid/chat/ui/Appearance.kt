@@ -1,23 +1,10 @@
 package com.offgrid.chat.ui
 
 import android.content.Context
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.Canvas
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -90,14 +77,6 @@ object Appearance {
         ChatLook("Dots", Color(0xFFF1F1F3), Color(0xFFFFFFFF), Color(0xFF111318), Color(0xFF24282F), dots = true),
     )
 
-    /** The choice after the ready-made ones: your own colour code. */
-    val customAccent = accents.size
-    val customChat = chatLooks.size
-
-    var accentHex by mutableStateOf(0x2563EB)
-        private set
-    var chatHex by mutableStateOf(0x1B2430)
-        private set
     var mode by mutableStateOf(0)
         private set
     var accent by mutableStateOf(0)
@@ -108,35 +87,16 @@ object Appearance {
     /** The open chat's background, so the status and navigation bar areas can match it. */
     var bars by mutableStateOf<Color?>(null)
 
-    /** The colours in use now. An own colour is made darker or lighter if text would be unreadable. */
-    fun accentColors(): Accent {
-        if (accent < accents.size) return accents[accent]
-        val own = Color(0xFF000000.toInt() or accentHex)
-        val light = darkenTo(own, 0.28f)
-        return Accent("Custom", light, lightenTo(light, 0.14f), lerp(light, Color.Black, 0.25f))
-    }
-
-    private fun darkenTo(color: Color, max: Float): Color {
-        var c = color
-        while (c.luminance() > max) c = lerp(c, Color.Black, 0.08f)
-        return c
-    }
-
-    private fun lightenTo(color: Color, min: Float): Color {
-        var c = color
-        while (c.luminance() < min) c = lerp(c, Color.White, 0.08f)
-        return c
-    }
+    /** The colours in use now. */
+    fun accentColors(): Accent = accents[accent]
 
     private fun prefs(context: Context) = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
 
     fun load(context: Context) {
         val prefs = prefs(context)
         mode = prefs.getInt("mode", 0).coerceIn(0, modes.lastIndex)
-        accent = prefs.getInt("accent", 0).coerceIn(0, customAccent)
-        chat = prefs.getInt("chat", 0).coerceIn(0, customChat)
-        accentHex = prefs.getInt("accentHex", accentHex)
-        chatHex = prefs.getInt("chatHex", chatHex)
+        accent = prefs.getInt("accent", 0).takeIf { it in accents.indices } ?: 0
+        chat = prefs.getInt("chat", 0).takeIf { it in chatLooks.indices } ?: 0
     }
 
     fun choose(
@@ -144,17 +104,12 @@ object Appearance {
         newMode: Int = mode,
         newAccent: Int = accent,
         newChat: Int = chat,
-        newAccentHex: Int = accentHex,
-        newChatHex: Int = chatHex,
     ) {
         mode = newMode
         accent = newAccent
         chat = newChat
-        accentHex = newAccentHex
-        chatHex = newChatHex
         prefs(context).edit()
-            .putInt("mode", newMode).putInt("accent", newAccent).putInt("chat", newChat)
-            .putInt("accentHex", newAccentHex).putInt("chatHex", newChatHex).apply()
+            .putInt("mode", newMode).putInt("accent", newAccent).putInt("chat", newChat).apply()
     }
 
     fun isDark(phoneIsDark: Boolean): Boolean = when (mode) {
@@ -173,18 +128,9 @@ fun ChatTheme(modifier: Modifier = Modifier.fillMaxSize(), fillBars: Boolean = f
     val appDark = MaterialTheme.colorScheme.background.red < 0.5f
     val dark = appDark
     val scheme = appScheme(dark, accent)
-    val look = Appearance.chatLooks.getOrElse(chat) { Appearance.chatLooks[0] }
-    val custom = chat == Appearance.customChat
-    val bg = when {
-        custom -> softChatColour(Appearance.chatHex, dark)
-        dark -> look.darkBg
-        else -> look.lightBg
-    }
-    val bubble = when {
-        !custom -> if (dark) look.darkBubble else look.lightBubble
-        dark -> lerp(bg, Color.White, 0.09f)
-        else -> Color.White
-    }
+    val look = Appearance.chatLooks[chat]
+    val bg = if (dark) look.darkBg else look.lightBg
+    val bubble = if (dark) look.darkBubble else look.lightBubble
     if (fillBars) {
         DisposableEffect(bg) {
             Appearance.bars = bg
@@ -193,107 +139,12 @@ fun ChatTheme(modifier: Modifier = Modifier.fillMaxSize(), fillBars: Boolean = f
     }
     MaterialTheme(colorScheme = scheme.copy(background = bg, surface = bg, surfaceVariant = bubble)) {
         CompositionLocalProvider(LocalContentColor provides scheme.onBackground) {
-            Box(modifier.background(bg).chatDots(look.dots && chat < Appearance.customChat, scheme.onSurfaceVariant)) {
+            Box(modifier.background(bg).chatDots(look.dots, scheme.onSurfaceVariant)) {
                 content()
             }
         }
     }
 }
-
-/** A colour picked on a round colour wheel, or typed as a code like #1E90FF. */
-@Composable
-private fun HexPicker(value: Int, onChange: (Int) -> Unit) {
-    var text by remember(value) { mutableStateOf("#%06X".format(value)) }
-    Column(Modifier.padding(horizontal = 20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF000000.toInt() or value)))
-            OutlinedTextField(
-                value = text,
-                onValueChange = { typed ->
-                    text = typed.take(7)
-                    parseHex(typed)?.let(onChange)
-                },
-                label = { Text("Colour code") },
-                singleLine = true,
-                modifier = Modifier.padding(start = 12.dp).weight(1f),
-            )
-        }
-        ColourWheel(value, onChange)
-    }
-}
-
-/** The round picker: around the circle is the colour, towards the middle it gets paler. */
-@Composable
-private fun ColourWheel(value: Int, onChange: (Int) -> Unit) {
-    // kept apart from [value] so the hue is not lost when the colour is black or white
-    var hsv by remember { mutableStateOf(toHsv(value)) }
-    if (fromHsv(hsv) != value) hsv = toHsv(value)
-    val change by rememberUpdatedState(onChange)
-
-    fun set(hue: Float = hsv[0], strength: Float = hsv[1], brightness: Float = hsv[2]) {
-        hsv = floatArrayOf(hue, strength, brightness)
-        change(fromHsv(hsv))
-    }
-
-    Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Canvas(
-            Modifier.size(220.dp).semantics { contentDescription = "Colour wheel" }.pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val radius = size.width / 2f
-                    fun pick(at: Offset) {
-                        val (hue, strength) = wheelPick(at.x - radius, at.y - radius, radius)
-                        set(hue = hue, strength = strength)
-                    }
-                    // a touch in a corner outside the circle still scrolls the page
-                    if ((down.position - Offset(radius, radius)).getDistance() > radius) return@awaitEachGesture
-                    down.consume()
-                    pick(down.position)
-                    while (true) {
-                        val move = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                        if (!move.pressed) break
-                        move.consume()
-                        pick(move.position)
-                    }
-                }
-            },
-        ) {
-            val radius = size.width / 2f
-            drawCircle(Brush.sweepGradient((0..6).map { Color.hsv((it * 60f) % 360f, 1f, 1f) }))
-            drawCircle(Brush.radialGradient(listOf(Color.White, Color.White.copy(alpha = 0f)), radius = radius))
-            // a ring marks the picked spot
-            val angle = Math.toRadians(hsv[0].toDouble())
-            val spot = center + Offset(kotlin.math.cos(angle).toFloat(), kotlin.math.sin(angle).toFloat()) * (hsv[1] * radius)
-            drawCircle(Color(0xFF000000.toInt() or value), radius = 11.dp.toPx(), center = spot)
-            drawCircle(Color.White, radius = 11.dp.toPx(), center = spot, style = Stroke(3.dp.toPx()))
-            drawCircle(Color.Black, radius = 13.dp.toPx(), center = spot, style = Stroke(1.dp.toPx()))
-        }
-        Text("Brightness", fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-        Slider(value = hsv[2], onValueChange = { set(brightness = it) }, valueRange = 0f..1f)
-    }
-}
-
-/**
- * An own chat colour as a background that is easy on the eyes: only its shade is kept, very deep
- * in dark mode and very pale in light mode. The brightness slider moves it a little within that.
- */
-private fun softChatColour(value: Int, dark: Boolean): Color {
-    val hsv = toHsv(value)
-    if (dark) {
-        hsv[1] *= 0.6f
-        hsv[2] = 0.08f + 0.14f * hsv[2]
-    } else {
-        hsv[1] *= 0.25f
-        hsv[2] = 0.88f + 0.10f * hsv[2]
-    }
-    return Color(0xFF000000.toInt() or fromHsv(hsv))
-}
-
-private fun toHsv(value: Int): FloatArray =
-    FloatArray(3).also { android.graphics.Color.colorToHSV(0xFF000000.toInt() or value, it) }
-
-private fun fromHsv(hsv: FloatArray): Int = android.graphics.Color.HSVToColor(hsv) and 0xFFFFFF
-
 
 private fun Modifier.chatDots(on: Boolean, color: Color): Modifier = if (!on) this else drawBehind {
     val step = 22.dp.toPx()
@@ -384,26 +235,6 @@ fun ThemeScreen(onBack: () -> Unit) {
                         Text(a.name, fontSize = 12.sp, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
-                Column(
-                    Modifier.clickable { Appearance.choose(context, newAccent = Appearance.customAccent) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF000000.toInt() or Appearance.accentHex))
-                            .border(1.dp, scheme.outline, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(if (Appearance.accent == Appearance.customAccent) "✓" else "#", color = Color.White, fontSize = 20.sp)
-                    }
-                    Text("Custom", fontSize = 12.sp, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-                }
-            }
-            if (Appearance.accent == Appearance.customAccent) {
-                HexPicker(Appearance.accentHex) { Appearance.choose(context, newAccentHex = it) }
-                Text(
-                    "Very light or very dark colours are adjusted so text stays readable.",
-                    fontSize = 12.sp, color = scheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp),
-                )
             }
 
             Heading("Chat theme")
@@ -431,24 +262,6 @@ fun ThemeScreen(onBack: () -> Unit) {
                         }
                         Text(item.name, fontSize = 12.sp, color = if (on) scheme.primary else scheme.onSurface, modifier = Modifier.padding(top = 4.dp))
                     }
-                }
-                val onColour = Appearance.chat == Appearance.customChat
-                Column(
-                    Modifier.clickable { Appearance.choose(context, newChat = Appearance.customChat) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        Modifier.width(74.dp).height(104.dp).clip(RoundedCornerShape(12.dp))
-                            .background(softChatColour(Appearance.chatHex, dark))
-                            .border(if (onColour) 2.dp else 1.dp, if (onColour) scheme.primary else scheme.outline, RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) { Text("#", fontSize = 24.sp, color = Color.Gray) }
-                    Text("My colour", fontSize = 12.sp, color = if (onColour) scheme.primary else scheme.onSurface, modifier = Modifier.padding(top = 4.dp))
-                }
-            }
-            if (Appearance.chat == Appearance.customChat) {
-                Box(Modifier.padding(top = 12.dp)) {
-                    HexPicker(Appearance.chatHex) { Appearance.choose(context, newChatHex = it) }
                 }
             }
             Text(
