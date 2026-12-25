@@ -40,6 +40,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1562,6 +1563,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (name.isEmpty() || !Identity.isValid(priv, pub)) return "The backup is damaged."
         restoring = true
         handler.removeCallbacksAndMessages(null)
+        pendingSaves.clear()
         var error: String? = null
         val done = CountDownLatch(1)
         handler.post {
@@ -2267,10 +2269,18 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val saveRead = Runnable { storage.saveReadTimes(_readAt.value) }
     private val saveForward = Runnable { storage.saveForward(forwardStore.snapshot()) }
 
+    private val pendingSaves = ConcurrentHashMap<Runnable, Runnable>()
+
     private fun scheduleSave(task: Runnable) {
         if (restoring) return
-        handler.removeCallbacks(task)
-        handler.postDelayed(task, 400)
+        // One save per burst. Restarting the wait on every change meant that steady traffic could put a save off for
+        // good, and every short gap rewrote the whole file again.
+        pendingSaves.computeIfAbsent(task) {
+            Runnable {
+                pendingSaves.remove(task)
+                task.run()
+            }.also { handler.postDelayed(it, if (task === saveForward) SAVE_STORE_MS else SAVE_MS) }
+        }
         if (task === saveMessages || task === saveContacts || task === saveGroups) backupSoon()
     }
 
@@ -2388,5 +2398,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val TYPING_SEND_MS = 3_000L
         const val TYPING_SHOW_MS = 5_000L
         const val MAX_MESSAGES_PER_CONTACT = 500
+        const val SAVE_MS = 600L
+        /** The mail carried for others is the biggest file and changes the most in a crowd. */
+        const val SAVE_STORE_MS = 3_000L
     }
 }

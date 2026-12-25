@@ -112,7 +112,11 @@ class Router(
             com.offgrid.chat.data.FileLog.add("msg", null, "got an unreadable frame (${raw.size} bytes) from ${peer.takeLast(5)}")
             return
         }
-        if (!allow(peer, packet.type)) {
+        // A copy of something we already have costs almost nothing, so it does not use up the neighbour's allowance:
+        // in a crowd most frames are such copies, and they used to push real messages over the limit.
+        val copy = packet.type != PacketType.HELLO && packet.type != PacketType.INTRO && packet.type != PacketType.HAVE &&
+            seen.containsKey(packet.idHex)
+        if (!copy && !allow(peer, packet.type)) {
             val now = clock()
             if (now - (lastDropLog[peer] ?: 0L) > 10_000L) {
                 lastDropLog[peer] = now
@@ -392,7 +396,7 @@ class Router(
         val have = type == PacketType.HAVE
         val key = peer + if (sos) "#sos" else if (have) "#have" else "#msg"
         val bucket = buckets.getOrPut(key) {
-            if (sos) Bucket(10.0, 0.2 / 1000.0) else if (have) Bucket(80.0, 2.0 / 1000.0) else Bucket(80.0, 1.5 / 1000.0)
+            if (sos) Bucket(10.0, 0.2 / 1000.0) else if (have) Bucket(80.0, 2.0 / 1000.0) else Bucket(MSG_BURST, MSG_PER_SECOND / 1000.0)
         }
         return bucket.take(clock())
     }
@@ -415,5 +419,8 @@ class Router(
         const val CROWD_JITTER_MS = 40
         const val MAX_PUSH = 25
         const val PUSH_DEBOUNCE_MS = 10_000L
+        // Only a guard against a phone gone wild: one neighbour can be passing on the mail of a whole crowd.
+        const val MSG_BURST = 300.0
+        const val MSG_PER_SECOND = 10.0
     }
 }

@@ -141,6 +141,16 @@ class RouterTest {
     }
 
     @Test
+    fun busyNeighbourAndRepeatsDoNotGetRealMessagesDropped() {
+        host.peerList.addAll(listOf("a", "b"))
+        val first = packet(PacketType.DM, 7, alice, me).encode()
+        router.onReceive("a", first)
+        repeat(1_000) { router.onReceive("a", first) }
+        repeat(250) { router.onReceive("a", packet(PacketType.DM, 7, alice, me).encode()) }
+        assertEquals(251, host.delivered.size)
+    }
+
+    @Test
     fun duplicatesAreDropped() {
         host.peerList.add("p1")
         val raw = packet(PacketType.DM, 7, alice, me).encode()
