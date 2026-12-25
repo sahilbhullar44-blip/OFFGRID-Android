@@ -18,7 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,13 +32,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** The app's own colour; [dark] is a little brighter so it shows on black. */
-class Accent(val name: String, val light: Color, val dark: Color)
+/** The app's own colour. [dark] is softer for dark mode, [darkBubble] deeper for large message bubbles. */
+class Accent(val name: String, val light: Color, val dark: Color, val darkBubble: Color)
 
 /** The look of an open chat: its background and the bubbles of the other person. */
 class ChatLook(
@@ -55,21 +55,21 @@ object Appearance {
     val modes = listOf("Same as phone", "Light", "Dark")
 
     val accents = listOf(
-        Accent("Blue", Color(0xFF2563EB), Color(0xFF3B82F6)),
-        Accent("Green", Color(0xFF15803D), Color(0xFF16A34A)),
-        Accent("Teal", Color(0xFF0F766E), Color(0xFF0D9488)),
-        Accent("Orange", Color(0xFFC2410C), Color(0xFFEA580C)),
-        Accent("Pink", Color(0xFFBE185D), Color(0xFFDB2777)),
-        Accent("Grey", Color(0xFF475569), Color(0xFF64748B)),
+        Accent("Blue", Color(0xFF2563EB), Color(0xFF4A80E0), Color(0xFF2A5298)),
+        Accent("Green", Color(0xFF15803D), Color(0xFF2E9E6A), Color(0xFF1F6B48)),
+        Accent("Teal", Color(0xFF0F766E), Color(0xFF23958A), Color(0xFF1B645E)),
+        Accent("Orange", Color(0xFFC2410C), Color(0xFFD0672F), Color(0xFF8F451F)),
+        Accent("Pink", Color(0xFFBE185D), Color(0xFFD4527F), Color(0xFF8E3458)),
+        Accent("Grey", Color(0xFF475569), Color(0xFF6B7A8F), Color(0xFF424D5E)),
     )
 
     val chatLooks = listOf(
-        ChatLook("Default", Color(0xFFFFFFFF), Color(0xFFF4F4F5), Color(0xFF0A0A0A), Color(0xFF1C1C1E)),
-        ChatLook("Cream", Color(0xFFF7F0E3), Color(0xFFFFFFFF), Color(0xFF17130D), Color(0xFF2A241A)),
-        ChatLook("Mint", Color(0xFFE6F4EC), Color(0xFFFFFFFF), Color(0xFF0B1611), Color(0xFF17271F)),
-        ChatLook("Sky", Color(0xFFE5F0FB), Color(0xFFFFFFFF), Color(0xFF0A121C), Color(0xFF17232F)),
-        ChatLook("Rose", Color(0xFFFBEBEF), Color(0xFFFFFFFF), Color(0xFF180E11), Color(0xFF2B1B20)),
-        ChatLook("Dots", Color(0xFFF1F1F3), Color(0xFFFFFFFF), Color(0xFF0E0E10), Color(0xFF222226), dots = true),
+        ChatLook("Default", Color(0xFFFFFFFF), Color(0xFFF4F4F5), Color(0xFF111318), Color(0xFF22262E)),
+        ChatLook("Cream", Color(0xFFF7F0E3), Color(0xFFFFFFFF), Color(0xFF191612), Color(0xFF2C2720)),
+        ChatLook("Mint", Color(0xFFE6F4EC), Color(0xFFFFFFFF), Color(0xFF101815), Color(0xFF1F2B26)),
+        ChatLook("Sky", Color(0xFFE5F0FB), Color(0xFFFFFFFF), Color(0xFF0F1721), Color(0xFF1E2937)),
+        ChatLook("Rose", Color(0xFFFBEBEF), Color(0xFFFFFFFF), Color(0xFF1A1316), Color(0xFF2D2327)),
+        ChatLook("Dots", Color(0xFFF1F1F3), Color(0xFFFFFFFF), Color(0xFF111318), Color(0xFF24282F), dots = true),
     )
 
     var mode by mutableStateOf(0)
@@ -130,66 +130,117 @@ private fun Modifier.chatDots(on: Boolean, color: Color): Modifier = if (!on) th
     }
 }
 
+/** Settings, Theme: a full page with a live preview on top. */
 @Composable
-fun ThemeDialog(context: Context, onDismiss: () -> Unit) {
+fun ThemeScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.background.red < 0.5f
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-        title = { Text("Theme") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("App theme", fontSize = 14.sp, color = scheme.onSurfaceVariant)
-                Appearance.modes.forEachIndexed { i, name ->
-                    val on = Appearance.mode == i
-                    Text(
-                        name,
-                        color = if (on) scheme.onPrimary else scheme.onSurface,
-                        modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(20.dp))
-                            .background(if (on) scheme.primary else scheme.surfaceVariant)
-                            .clickable { Appearance.choose(context, newMode = i) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
+    val look = Appearance.chatLooks[Appearance.chat]
+
+    @Composable
+    fun Heading(text: String) {
+        Text(
+            text, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = scheme.primary,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
+        )
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("←", fontSize = 22.sp) }
+            Text("Theme", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        }
+        HorizontalDivider(color = scheme.outline)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            // how a chat looks with the choices below
+            Column(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp).clip(RoundedCornerShape(18.dp))
+                    .background(if (dark) look.darkBg else look.lightBg)
+                    .chatDots(look.dots, scheme.onSurfaceVariant)
+                    .border(1.dp, scheme.outline, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Are you near the library?", fontSize = 14.sp, color = scheme.onSurface,
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                        .background(if (dark) look.darkBubble else look.lightBubble)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+                Text(
+                    "Yes, coming in 5 minutes", fontSize = 14.sp, color = scheme.onPrimary,
+                    modifier = Modifier.align(Alignment.End).clip(RoundedCornerShape(16.dp))
+                        .background(scheme.primaryContainer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+
+            Heading("App theme")
+            Appearance.modes.forEachIndexed { i, name ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { Appearance.choose(context, newMode = i) }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(name, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    if (Appearance.mode == i) Text("✓", fontSize = 18.sp, color = scheme.primary)
                 }
-                Text("Colour", fontSize = 14.sp, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Appearance.accents.forEachIndexed { i, a ->
+                HorizontalDivider(color = scheme.outline, modifier = Modifier.padding(start = 20.dp))
+            }
+
+            Heading("Colour")
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Appearance.accents.forEachIndexed { i, a ->
+                    Column(
+                        Modifier.clickable { Appearance.choose(context, newAccent = i) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Box(
-                            Modifier.size(40.dp).clip(CircleShape).background(if (dark) a.dark else a.light)
-                                .clickable { Appearance.choose(context, newAccent = i) }
-                                .semantics { contentDescription = a.name },
+                            Modifier.size(46.dp).clip(CircleShape).background(if (dark) a.dark else a.light),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (Appearance.accent == i) Text("✓", color = Color.White, fontSize = 18.sp)
+                            if (Appearance.accent == i) Text("✓", color = Color.White, fontSize = 20.sp)
                         }
-                    }
-                }
-                Text("Chat theme", fontSize = 14.sp, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Appearance.chatLooks.forEachIndexed { i, look ->
-                        val on = Appearance.chat == i
-                        Column(
-                            Modifier.clickable { Appearance.choose(context, newChat = i) },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            // a tiny chat: one bubble from each side
-                            Column(
-                                Modifier.width(64.dp).height(84.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(if (dark) look.darkBg else look.lightBg)
-                                    .chatDots(look.dots, scheme.onSurfaceVariant)
-                                    .border(if (on) 2.dp else 1.dp, if (on) scheme.primary else scheme.outline, RoundedCornerShape(10.dp))
-                                    .padding(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(Modifier.width(34.dp).height(14.dp).clip(RoundedCornerShape(7.dp)).background(if (dark) look.darkBubble else look.lightBubble))
-                                Box(Modifier.align(Alignment.End).width(34.dp).height(14.dp).clip(RoundedCornerShape(7.dp)).background(scheme.primary))
-                            }
-                            Text(look.name, fontSize = 12.sp, color = if (on) scheme.primary else scheme.onSurface)
-                        }
+                        Text(a.name, fontSize = 12.sp, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
             }
-        },
-    )
+
+            Heading("Chat theme")
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Appearance.chatLooks.forEachIndexed { i, item ->
+                    val on = Appearance.chat == i
+                    Column(
+                        Modifier.clickable { Appearance.choose(context, newChat = i) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        // a tiny chat: one bubble from each side
+                        Column(
+                            Modifier.width(74.dp).height(104.dp).clip(RoundedCornerShape(12.dp))
+                                .background(if (dark) item.darkBg else item.lightBg)
+                                .chatDots(item.dots, scheme.onSurfaceVariant)
+                                .border(if (on) 2.dp else 1.dp, if (on) scheme.primary else scheme.outline, RoundedCornerShape(12.dp))
+                                .padding(9.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.width(40.dp).height(16.dp).clip(RoundedCornerShape(8.dp)).background(if (dark) item.darkBubble else item.lightBubble))
+                            Box(Modifier.align(Alignment.End).width(40.dp).height(16.dp).clip(RoundedCornerShape(8.dp)).background(scheme.primaryContainer))
+                        }
+                        Text(item.name, fontSize = 12.sp, color = if (on) scheme.primary else scheme.onSurface, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            }
+            Text(
+                "These change only your phone.", fontSize = 12.sp, color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(20.dp),
+            )
+        }
+    }
 }
