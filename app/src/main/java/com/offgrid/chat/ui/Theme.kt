@@ -1,6 +1,10 @@
 package com.offgrid.chat.ui
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextFieldColors
@@ -38,8 +42,19 @@ private val DarkColors = darkColorScheme(
 
 @Composable
 fun OffgridTheme(content: @Composable () -> Unit) {
+    val dark = Appearance.isDark(isSystemInDarkTheme())
+    val accent = Appearance.accents[Appearance.accent]
+    // the clock and battery icons must stay readable when the app and the phone differ
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        colorScheme = if (dark) DarkColors.copy(primary = accent.dark) else LightColors.copy(primary = accent.light),
         content = content,
     )
 }

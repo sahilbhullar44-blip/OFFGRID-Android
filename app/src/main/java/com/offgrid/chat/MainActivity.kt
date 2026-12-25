@@ -13,6 +13,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.offgrid.chat.ui.App
+import com.offgrid.chat.ui.Appearance
 import com.offgrid.chat.ui.OffgridTheme
 
 class MainActivity : ComponentActivity() {
@@ -23,6 +24,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Android 15+ always draws behind the system bars; the app pads itself so nothing is hidden.
         enableEdgeToEdge()
+        Appearance.load(this)
         setContent {
             OffgridTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
