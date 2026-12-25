@@ -1562,7 +1562,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 }
             }
         }
-            FloatingDay(listState, messages, Modifier.align(Alignment.TopCenter))
+            FloatingDay(listState, messages, days, Modifier.align(Alignment.TopCenter))
         }
         if (bytes > 120) {
             Text(
@@ -1837,7 +1837,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 }
             }
         }
-            FloatingDay(listState, messages, Modifier.align(Alignment.TopCenter))
+            FloatingDay(listState, messages, days, Modifier.align(Alignment.TopCenter))
         }
         if (bytes > 120) {
             Text(
@@ -2579,11 +2579,19 @@ private fun DayLine(label: String, modifier: Modifier = Modifier) {
 
 /** While scrolling, the day of the topmost message stays visible at the top. */
 @Composable
-private fun FloatingDay(state: LazyListState, messages: List<Msg>, modifier: Modifier) {
+private fun FloatingDay(state: LazyListState, messages: List<Msg>, days: Set<String>, modifier: Modifier) {
     if (!state.isScrollInProgress) return
     // the list is drawn from the bottom, so the last visible item is the one on top
     val index = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return
     val top = messages.getOrNull(messages.size - 1 - index) ?: return
+    // while a day's own line is at the top, a second date over it would only smudge it
+    val near = with(LocalDensity.current) { 44.dp.toPx() }
+    val info = state.layoutInfo
+    val covered = info.visibleItemsInfo.any { item ->
+        val id = messages.getOrNull(messages.size - 1 - item.index)?.id
+        id != null && id in days && kotlin.math.abs(info.viewportEndOffset - (item.offset + item.size)) < near
+    }
+    if (covered) return
     DayLine(dayLabel(top.ts), modifier)
 }
 
@@ -3260,7 +3268,7 @@ private val guideTopics = listOf(
             "The bottom bar has four icons: Chats (speech bubble), Stories (ring), Me (person) and Settings (gear). A coloured circle marks the open one, and a red number shows what is new.",
             "Settings holds: Vibration feedback, Pass group files on, Theme, How to use, Blocked people, Keep OFFGRID running, Back up, Restore backup, Logs and Support (Instagram). Blocked people shows the whole list, with Unblock next to each name.",
             "Chats are kept in a database on your phone. It needs no internet. After an update, older chats are moved into it by themselves.",
-            "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. It changes only your phone.",
+            "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. Custom lets you type a colour code like #1E90FF or mix it with sliders, and My photo puts a picture from your gallery behind chats, with a Fade slider. It changes only your phone.",
             "Chats show a date line between days: Today, Yesterday, the weekday for the last week, then the date. While you scroll, the day of the messages on top stays visible.",
             "Me shows your name and short ID, your QR code, Scan a contact, Copy my code as text, Send SOS and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",

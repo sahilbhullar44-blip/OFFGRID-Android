@@ -5,6 +5,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextFieldColors
@@ -68,10 +69,17 @@ private val DarkColors = darkColorScheme(
     error = Color(0xFFF07178),
 )
 
+/** The app's colours. primaryContainer fills your own message bubbles: deeper in dark mode. */
+fun appScheme(dark: Boolean, accent: Accent): ColorScheme = if (dark) {
+    DarkColors.copy(primary = accent.dark, primaryContainer = accent.darkBubble)
+} else {
+    LightColors.copy(primary = accent.light, primaryContainer = accent.light)
+}
+
 @Composable
 fun OffgridTheme(content: @Composable () -> Unit) {
     val dark = Appearance.isDark(isSystemInDarkTheme())
-    val accent = Appearance.accents[Appearance.accent]
+    val accent = Appearance.accentColors()
     // the clock and battery icons must stay readable when the app and the phone differ
     val view = LocalView.current
     SideEffect {
@@ -82,12 +90,7 @@ fun OffgridTheme(content: @Composable () -> Unit) {
         }
     }
     MaterialTheme(
-        // primaryContainer is the fill of your own message bubbles: deeper in dark mode so it does not glare
-        colorScheme = if (dark) {
-            DarkColors.copy(primary = accent.dark, primaryContainer = accent.darkBubble)
-        } else {
-            LightColors.copy(primary = accent.light, primaryContainer = accent.light)
-        },
+        colorScheme = appScheme(dark, accent),
         content = content,
     )
 }
