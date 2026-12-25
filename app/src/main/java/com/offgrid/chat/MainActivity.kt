@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity() {
         Appearance.load(this)
         setContent {
             OffgridTheme {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Appearance.bars ?: MaterialTheme.colorScheme.background) {
                     Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
                         App(repo)
                     }

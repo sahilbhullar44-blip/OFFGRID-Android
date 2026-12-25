@@ -14,6 +14,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -104,6 +105,9 @@ object Appearance {
     var chat by mutableStateOf(0)
         private set
 
+    /** The open chat's background, so the status and navigation bar areas can match it. */
+    var bars by mutableStateOf<Color?>(null)
+
     /** The colours in use now. An own colour is made darker or lighter if text would be unreadable. */
     fun accentColors(): Accent {
         if (accent < accents.size) return accents[accent]
@@ -162,26 +166,30 @@ object Appearance {
 
 /** Puts the chosen chat theme behind an open chat (and behind the preview on the Theme page). */
 @Composable
-fun ChatTheme(modifier: Modifier = Modifier.fillMaxSize(), content: @Composable () -> Unit) {
+fun ChatTheme(modifier: Modifier = Modifier.fillMaxSize(), fillBars: Boolean = false, content: @Composable () -> Unit) {
     val chat = Appearance.chat
     val accent = Appearance.accentColors()
     // the app's background says whether it is dark right now
     val appDark = MaterialTheme.colorScheme.background.red < 0.5f
-    val own = Color(0xFF000000.toInt() or Appearance.chatHex)
-    // an own colour decides by itself whether the text on it must be light or dark
-    val dark = if (chat == Appearance.customChat) own.luminance() < 0.18f else appDark
+    val dark = appDark
     val scheme = appScheme(dark, accent)
     val look = Appearance.chatLooks.getOrElse(chat) { Appearance.chatLooks[0] }
+    val custom = chat == Appearance.customChat
     val bg = when {
-        chat == Appearance.customChat -> own
+        custom -> softChatColour(Appearance.chatHex, dark)
         dark -> look.darkBg
         else -> look.lightBg
     }
     val bubble = when {
-        chat != Appearance.customChat -> if (dark) look.darkBubble else look.lightBubble
-        dark -> lerp(own, Color.White, 0.14f)
-        own.luminance() > 0.8f -> lerp(own, Color.Black, 0.07f)
-        else -> lerp(own, Color.White, 0.7f)
+        !custom -> if (dark) look.darkBubble else look.lightBubble
+        dark -> lerp(bg, Color.White, 0.09f)
+        else -> Color.White
+    }
+    if (fillBars) {
+        DisposableEffect(bg) {
+            Appearance.bars = bg
+            onDispose { Appearance.bars = null }
+        }
     }
     MaterialTheme(colorScheme = scheme.copy(background = bg, surface = bg, surfaceVariant = bubble)) {
         CompositionLocalProvider(LocalContentColor provides scheme.onBackground) {
@@ -263,6 +271,22 @@ private fun ColourWheel(value: Int, onChange: (Int) -> Unit) {
         Text("Brightness", fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         Slider(value = hsv[2], onValueChange = { set(brightness = it) }, valueRange = 0f..1f)
     }
+}
+
+/**
+ * An own chat colour as a background that is easy on the eyes: only its shade is kept, very deep
+ * in dark mode and very pale in light mode. The brightness slider moves it a little within that.
+ */
+private fun softChatColour(value: Int, dark: Boolean): Color {
+    val hsv = toHsv(value)
+    if (dark) {
+        hsv[1] *= 0.6f
+        hsv[2] = 0.08f + 0.14f * hsv[2]
+    } else {
+        hsv[1] *= 0.25f
+        hsv[2] = 0.88f + 0.10f * hsv[2]
+    }
+    return Color(0xFF000000.toInt() or fromHsv(hsv))
 }
 
 private fun toHsv(value: Int): FloatArray =
@@ -415,7 +439,7 @@ fun ThemeScreen(onBack: () -> Unit) {
                 ) {
                     Box(
                         Modifier.width(74.dp).height(104.dp).clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF000000.toInt() or Appearance.chatHex))
+                            .background(softChatColour(Appearance.chatHex, dark))
                             .border(if (onColour) 2.dp else 1.dp, if (onColour) scheme.primary else scheme.outline, RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
                     ) { Text("#", fontSize = 24.sp, color = Color.Gray) }

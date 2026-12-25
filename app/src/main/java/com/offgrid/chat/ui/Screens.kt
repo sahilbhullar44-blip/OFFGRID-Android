@@ -525,8 +525,8 @@ private fun Shell(repo: Repository) {
                     onBack = { back() },
                     onOpenChat = { open(Screen.Chat(it)) },
                 )
-                is Screen.Chat -> ChatTheme { ChatScreen(repo, s.id, onBack = { back() }) }
-                is Screen.GroupChat -> ChatTheme { GroupChatScreen(repo, s.id, onBack = { back() }) }
+                is Screen.Chat -> ChatTheme(fillBars = true) { ChatScreen(repo, s.id, onBack = { back() }) }
+                is Screen.GroupChat -> ChatTheme(fillBars = true) { GroupChatScreen(repo, s.id, onBack = { back() }) }
                 is Screen.Request -> RequestScreen(
                     repo,
                     s.id,
@@ -3268,7 +3268,7 @@ private val guideTopics = listOf(
             "The bottom bar has four icons: Chats (speech bubble), Stories (ring), Me (person) and Settings (gear). A coloured circle marks the open one, and a red number shows what is new.",
             "Settings holds: Vibration feedback, Pass group files on, Theme, How to use, Blocked people, Keep OFFGRID running, Back up, Restore backup, Logs and Support (Instagram). Blocked people shows the whole list, with Unblock next to each name.",
             "Chats are kept in a database on your phone. It needs no internet. After an update, older chats are moved into it by themselves.",
-            "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. Custom lets you type a colour code like #1E90FF or pick it on the round colour wheel. My colour is your own chat background. It changes only your phone.",
+            "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. Custom lets you type a colour code like #1E90FF or pick it on the round colour wheel. My colour is your own chat background, shown as a soft shade so text stays easy to read. It changes only your phone.",
             "Chats show a date line between days: Today, Yesterday, the weekday for the last week, then the date. While you scroll, the day of the messages on top stays visible.",
             "Me shows your name and short ID, your QR code, Scan a contact, Copy my code as text, Send SOS and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
