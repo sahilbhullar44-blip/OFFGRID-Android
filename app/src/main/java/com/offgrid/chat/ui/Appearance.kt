@@ -1,29 +1,13 @@
 package com.offgrid.chat.ui
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
-import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.ContentScale
-import java.io.File
-import kotlin.concurrent.thread
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -96,21 +80,14 @@ object Appearance {
         ChatLook("Dots", Color(0xFFF1F1F3), Color(0xFFFFFFFF), Color(0xFF111318), Color(0xFF24282F), dots = true),
     )
 
-    /** Choices after the ready-made ones: your own colour code, and your own photo (chat only). */
+    /** The choice after the ready-made ones: your own colour code. */
     val customAccent = accents.size
     val customChat = chatLooks.size
-    val photoChat = chatLooks.size + 1
 
     var accentHex by mutableStateOf(0x2563EB)
         private set
     var chatHex by mutableStateOf(0x1B2430)
         private set
-    /** How much the wallpaper photo is faded so the text stays readable. */
-    var dim by mutableStateOf(0.5f)
-        private set
-    var photo by mutableStateOf<ImageBitmap?>(null)
-        private set
-
     /** The colours in use now. An own colour is made darker or lighter if text would be unreadable. */
     fun accentColors(): Accent {
         if (accent < accents.size) return accents[accent]
@@ -131,31 +108,15 @@ object Appearance {
         return c
     }
 
-    private fun photoFile(context: Context) = File(context.filesDir, "wallpaper.jpg")
-
-    var mode by mutableStateOf(0)
-        private set
-    var accent by mutableStateOf(0)
-        private set
-    var chat by mutableStateOf(0)
-        private set
-
     private fun prefs(context: Context) = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
 
     fun load(context: Context) {
         val prefs = prefs(context)
         mode = prefs.getInt("mode", 0).coerceIn(0, modes.lastIndex)
         accent = prefs.getInt("accent", 0).coerceIn(0, customAccent)
-        chat = prefs.getInt("chat", 0).coerceIn(0, photoChat)
+        chat = prefs.getInt("chat", 0).coerceIn(0, customChat)
         accentHex = prefs.getInt("accentHex", accentHex)
         chatHex = prefs.getInt("chatHex", chatHex)
-        dim = prefs.getFloat("dim", dim)
-        val file = photoFile(context)
-        if (file.exists()) {
-            thread { photo = BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }
-        } else if (chat == photoChat) {
-            chat = 0
-        }
     }
 
     fun choose(
@@ -165,60 +126,15 @@ object Appearance {
         newChat: Int = chat,
         newAccentHex: Int = accentHex,
         newChatHex: Int = chatHex,
-        newDim: Float = dim,
     ) {
         mode = newMode
         accent = newAccent
         chat = newChat
         accentHex = newAccentHex
         chatHex = newChatHex
-        dim = newDim
         prefs(context).edit()
             .putInt("mode", newMode).putInt("accent", newAccent).putInt("chat", newChat)
-            .putInt("accentHex", newAccentHex).putInt("chatHex", newChatHex).putFloat("dim", newDim).apply()
-    }
-
-    /** Copies a picture from the gallery as the chat wallpaper: smaller, and turned the right way up. */
-    fun setPhoto(context: Context, uri: Uri) {
-        val app = context.applicationContext
-        thread {
-            try {
-                val resolver = app.contentResolver
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2000) sample *= 2
-                val raw = resolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-                } ?: error("not a picture")
-                val turn = when (resolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-                val upright = if (turn == 0f) raw else {
-                    Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(turn) }, true)
-                }
-                val part = File(app.filesDir, "wallpaper.part")
-                part.outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-                check(part.renameTo(photoFile(app))) { "could not save" }
-                Handler(Looper.getMainLooper()).post {
-                    photo = upright.asImageBitmap()
-                    choose(app, newChat = photoChat)
-                }
-            } catch (e: Throwable) {
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(app, "Could not use this picture.", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-    fun removePhoto(context: Context) {
-        photoFile(context).delete()
-        photo = null
-        choose(context, newChat = 0)
+            .putInt("accentHex", newAccentHex).putInt("chatHex", newChatHex).apply()
     }
 
     fun isDark(phoneIsDark: Boolean): Boolean = when (mode) {
@@ -251,14 +167,9 @@ fun ChatTheme(modifier: Modifier = Modifier.fillMaxSize(), content: @Composable 
         own.luminance() > 0.8f -> lerp(own, Color.Black, 0.07f)
         else -> lerp(own, Color.White, 0.7f)
     }
-    val wallpaper = if (chat == Appearance.photoChat) Appearance.photo else null
     MaterialTheme(colorScheme = scheme.copy(background = bg, surface = bg, surfaceVariant = bubble)) {
         CompositionLocalProvider(LocalContentColor provides scheme.onBackground) {
             Box(modifier.background(bg).chatDots(look.dots && chat < Appearance.customChat, scheme.onSurfaceVariant)) {
-                if (wallpaper != null) {
-                    Image(wallpaper, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
-                    Box(Modifier.matchParentSize().background(bg.copy(alpha = Appearance.dim)))
-                }
                 content()
             }
         }
@@ -318,10 +229,6 @@ fun ThemeScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.background.red < 0.5f
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) Appearance.setPhoto(context, uri)
-    }
-
     @Composable
     fun Heading(text: String) {
         Text(
@@ -451,45 +358,11 @@ fun ThemeScreen(onBack: () -> Unit) {
                     ) { Text("#", fontSize = 24.sp, color = Color.Gray) }
                     Text("My colour", fontSize = 12.sp, color = if (onColour) scheme.primary else scheme.onSurface, modifier = Modifier.padding(top = 4.dp))
                 }
-                val onPhoto = Appearance.chat == Appearance.photoChat
-                val wallpaper = Appearance.photo
-                Column(
-                    Modifier.clickable {
-                        if (wallpaper == null) pickPhoto.launch(arrayOf("image/*")) else Appearance.choose(context, newChat = Appearance.photoChat)
-                    },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        Modifier.width(74.dp).height(104.dp).clip(RoundedCornerShape(12.dp)).background(scheme.surfaceVariant)
-                            .border(if (onPhoto) 2.dp else 1.dp, if (onPhoto) scheme.primary else scheme.outline, RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (wallpaper != null) {
-                            Image(wallpaper, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
-                        } else {
-                            Text("+", fontSize = 28.sp, color = scheme.onSurfaceVariant)
-                        }
-                    }
-                    Text("My photo", fontSize = 12.sp, color = if (onPhoto) scheme.primary else scheme.onSurface, modifier = Modifier.padding(top = 4.dp))
-                }
             }
             if (Appearance.chat == Appearance.customChat) {
                 Box(Modifier.padding(top = 12.dp)) {
                     HexPicker(Appearance.chatHex) { Appearance.choose(context, newChatHex = it) }
                 }
-            }
-            if (Appearance.chat == Appearance.photoChat) {
-                Row(Modifier.padding(horizontal = 8.dp)) {
-                    TextButton(onClick = { pickPhoto.launch(arrayOf("image/*")) }) { Text("Change photo") }
-                    TextButton(onClick = { Appearance.removePhoto(context) }) { Text("Remove") }
-                }
-                Text("Fade", fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
-                Slider(
-                    value = Appearance.dim,
-                    onValueChange = { Appearance.choose(context, newDim = it) },
-                    valueRange = 0.15f..0.85f,
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                )
             }
             Text(
                 "These change only your phone.", fontSize = 12.sp, color = scheme.onSurfaceVariant,
