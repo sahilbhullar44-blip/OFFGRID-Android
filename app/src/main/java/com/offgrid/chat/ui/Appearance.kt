@@ -271,6 +271,21 @@ private fun toHsv(value: Int): FloatArray =
 private fun fromHsv(hsv: FloatArray): Int = android.graphics.Color.HSVToColor(hsv) and 0xFFFFFF
 
 
+private fun Modifier.chatDots(on: Boolean, color: Color): Modifier = if (!on) this else drawBehind {
+    val step = 22.dp.toPx()
+    val r = 1.3.dp.toPx()
+    val dot = color.copy(alpha = 0.25f)
+    var y = step / 2
+    while (y < size.height) {
+        var x = step / 2
+        while (x < size.width) {
+            drawCircle(dot, radius = r, center = Offset(x, y))
+            x += step
+        }
+        y += step
+    }
+}
+
 /** Settings, Theme: a full page with a live preview on top. */
 @Composable
 fun ThemeScreen(onBack: () -> Unit) {
