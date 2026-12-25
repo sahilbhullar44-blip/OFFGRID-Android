@@ -16,7 +16,7 @@ class DaysTest {
         val now = at(25, 12)
         assertEquals("Today", dayLabel(at(25, 0), now, zone))
         assertEquals("Yesterday", dayLabel(at(24, 23), now, zone))
-        assertEquals("23 December 2026", dayLabel(at(23, 9), now, zone))
+        assertEquals("Saturday", dayLabel(at(19, 9), now, zone))
         assertEquals("18 December 2026", dayLabel(at(18, 9), now, zone))
     }
 
