@@ -196,8 +196,8 @@ class Storage(private val dir: File) {
     fun saveNames(map: Map<String, String>) = write("names.json", JSONObject(map).toString())
 
     /**
-     * Chats from the database. A file left by an earlier version is moved in first and then kept, renamed, so nothing is
-     * lost if the move goes wrong.
+     * Chats from the database. A file left by an earlier version is moved in first, and removed only once the database
+     * gives every message back: a copy left lying around would keep chats the person later deletes.
      */
     fun loadMessages(): List<Msg> {
         val old = File(dir, "messages.json")
@@ -206,7 +206,13 @@ class Storage(private val dir: File) {
             try {
                 chats.load { msgOf(it) }
                 chats.save(list) { encodeMessage(it).toString() }
-                old.renameTo(File(dir, "messages.json.old"))
+                val back = chats.load { msgOf(it) }.mapTo(HashSet()) { it.contactId to it.id }
+                if (list.all { (it.contactId to it.id) in back } && (list.isNotEmpty() || old.length() < 3)) {
+                    old.delete()
+                } else {
+                    // unreadable or incomplete: set it aside rather than lose anything
+                    old.renameTo(File(dir, "messages.json.old"))
+                }
             } catch (e: Exception) {
                 FileLog.add("app", null, "could not move chats into the database yet: $e")
             }

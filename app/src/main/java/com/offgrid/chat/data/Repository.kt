@@ -461,7 +461,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         if (!file.exists()) return "This file is not on this phone."
         // Reading and locking a big file takes a while: never on the screen's thread, or the whole app stands still.
         forwarding.execute {
-            val error = sendFile(toChatId, Uri.fromFile(file), nameOverride = msg.fname)
+            val error = try {
+                sendFile(toChatId, Uri.fromFile(file), nameOverride = msg.fname)
+            } catch (e: Throwable) {
+                FileLog.add("send", null, "could not forward a file: $e")
+                "Could not send that file."
+            }
             if (error != null) mainHandler.post { android.widget.Toast.makeText(app, error, android.widget.Toast.LENGTH_LONG).show() }
         }
         return null

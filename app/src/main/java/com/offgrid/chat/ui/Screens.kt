@@ -1556,7 +1556,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 TextButton(onClick = { repo.unblock(contactId) }) { Text("Unblock") }
             }
         } else {
-        if (editing == null) PasteFileBar { m -> withWifiPermission { repo.forwardFile(contactId, m)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() } } }
+        if (editing == null) PasteFileBar { m -> withWifiPermission { repo.forwardFile(contactId, m)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }; forgetCopiedFile() } }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (editing == null) {
                 TextButton(
@@ -1814,7 +1814,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 ComposerBanner("Replying to " + (if (r.outgoing) "You" else repo.nameOf(q.authorHex)), q.text) { replyTo = null }
             }
         }
-        if (editing == null) PasteFileBar { m -> withWifiPermission { repo.forwardFile(chatId, m)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() } } }
+        if (editing == null) PasteFileBar { m -> withWifiPermission { repo.forwardFile(chatId, m)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }; forgetCopiedFile() } }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (editing == null) {
                 TextButton(
@@ -2882,6 +2882,10 @@ private object FileClipboard {
     var msg by mutableStateOf<Msg?>(null)
 }
 
+private fun forgetCopiedFile() {
+    FileClipboard.msg = null
+}
+
 /** Shown above the message box while a file is copied: Paste sends it to this chat, X forgets it. */
 @Composable
 private fun PasteFileBar(onPaste: (Msg) -> Unit) {
@@ -2895,10 +2899,8 @@ private fun PasteFileBar(onPaste: (Msg) -> Unit) {
             Text("Copied file", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
             Text(m.fname ?: "file", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        TextButton(onClick = {
-            onPaste(m)
-            FileClipboard.msg = null
-        }) { Text("Paste") }
+        // the file stays copied until it is really sent: turning Wi-Fi on first must not forget it
+        TextButton(onClick = { onPaste(m) }) { Text("Paste") }
         TextButton(onClick = { FileClipboard.msg = null }, contentPadding = PaddingValues(horizontal = 10.dp)) {
             GlyphIcon(Glyph.CLOSE, MaterialTheme.colorScheme.onSurfaceVariant)
         }
