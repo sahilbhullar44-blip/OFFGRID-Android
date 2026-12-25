@@ -3269,7 +3269,7 @@ private val guideTopics = listOf(
             "Settings holds: Vibration feedback, Pass group files on, Theme, How to use, Blocked people, Keep OFFGRID running, Back up, Restore backup, Logs and Support (Instagram). Blocked people shows the whole list, with Unblock next to each name.",
             "Chats are kept in a database on your phone. It needs no internet. After an update, older chats are moved into it by themselves.",
             "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. It changes only your phone.",
-            "Chats show a date line between days: Today, Yesterday, the weekday for the last week, then the date. While you scroll, the day of the messages on top stays visible.",
+            "Chats show a date line between days: Today, Yesterday, and the full date for anything older. While you scroll, the day of the messages on top stays visible.",
             "Me shows your name and short ID, your QR code, Scan a contact, Copy my code as text, Send SOS and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
         ),

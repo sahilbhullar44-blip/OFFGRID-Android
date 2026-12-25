@@ -9,17 +9,15 @@ import java.util.Locale
 
 private fun dayOf(ts: Long, zone: ZoneId): LocalDate = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
 
-/** The line between days in a chat: Today, Yesterday, the weekday for the last week, then the date. */
+/** The line between days in a chat: Today, Yesterday, then the date. */
 fun dayLabel(ts: Long, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): String {
     val day = dayOf(ts, zone)
     val ago = ChronoUnit.DAYS.between(day, dayOf(now, zone))
-    val pattern = when {
-        ago == 0L -> return "Today"
-        ago == 1L -> return "Yesterday"
-        ago in 2L..6L -> "EEEE"
-        else -> "d MMMM yyyy"
+    return when (ago) {
+        0L -> "Today"
+        1L -> "Yesterday"
+        else -> DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH).format(day)
     }
-    return DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH).format(day)
 }
 
 /** The ids of the messages that need a date line above them. [messages] are id and time, oldest first. */
