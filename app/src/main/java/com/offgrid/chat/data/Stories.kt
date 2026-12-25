@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executors
 
 /** One story: a short text, or a photo or short video with an optional caption. It disappears 24 hours after it was made. */
 data class Story(
@@ -86,6 +87,8 @@ class StoryCenter(
         fun stopFetching(fileId: String)
         /** No file or photo is moving or waiting to. */
         fun transferIdle(): Boolean
+        /** A file from a chat is on its way right now. */
+        fun fileMoving(): Boolean
     }
 
     private val index = File(dir, "stories.json")
@@ -97,6 +100,8 @@ class StoryCenter(
     private val wanting = HashMap<String, HashSet<String>>() // my story id -> contacts fetching the photo
     private val serving = HashMap<String, Runnable>() // my story id -> stop
     private val offered = HashMap<String, Long>() // "story|contact" -> when it was last offered
+    private val opening = HashSet<String>() // stories being unlocked on another thread
+    private val unlocker = Executors.newSingleThreadExecutor()
 
     init {
         handler.post(object : Runnable {
@@ -274,7 +279,7 @@ class StoryCenter(
             add(s)
             FileLog.add("story", id, "new story from ${from.idHex.take(6)}, photo=${s.photo}, can fetch now=${host.canTransfer()}")
         }
-        if (s.mine || s.authorId != from.idHex) return
+        if (s.mine || s.authorId != from.idHex || id in opening) return
         if (!s.photo || s.path != null) {
             host.sendNow(from, Envelope.encodeStoryNote(Envelope.STORY_GOT, body.storyId))
         // one photo at a time, and never ahead of a file the person is sending or receiving
@@ -319,7 +324,8 @@ class StoryCenter(
             }
             Envelope.STORY_UNLIKE -> change(id) { it.copy(reactions = it.reactions - from.idHex) }
             Envelope.STORY_WANT -> {
-                if (!s.photo || !host.canTransfer() || !sealedFile(id).exists()) return
+                // chat files go first: the story is offered again a little later
+                if (!s.photo || !host.canTransfer() || host.fileMoving() || !sealedFile(id).exists()) return
                 // A phone fetches one photo at a time, so asking for this one means it gave up on any other.
                 wanting.keys.filter { it != id }.forEach { other ->
                     val who = wanting[other] ?: return@forEach
@@ -372,24 +378,44 @@ class StoryCenter(
         handler.postDelayed(stop, ms)
     }
 
+    /** Unlocking a video takes a moment, so it happens aside: messages must not wait for it. */
     fun onReceived(id: String, encrypted: File) {
         fetching.remove(id)?.let { handler.removeCallbacks(it) }
         val s = find(id)
         val key = s?.key
-        val plain = if (s != null && key != null) {
-            Crypto.open(Hex.decode(key), encrypted.readBytes(), Hex.decode(id) + Hex.decode(s.authorId))
-        } else {
-            null
+        if (s == null || key == null) {
+            encrypted.delete()
+            return
         }
-        encrypted.delete()
-        if (s == null || plain == null) return
+        opening.add(id)
         val target = if (s.video) videoFile(id) else pictureFile(id)
-        target.writeBytes(plain)
-        if (s.video) makeThumb(id)
-        change(id) { it.copy(path = target.absolutePath) }
-        FileLog.add("story", id, if (s.video) "video is here" else "photo is here")
-        val author = host.contacts().firstOrNull { it.idHex == s.authorId } ?: return
-        host.sendNow(author, Envelope.encodeStoryNote(Envelope.STORY_GOT, Hex.decode(id)))
+        unlocker.execute {
+            val ok = try {
+                val plain = Crypto.open(Hex.decode(key), encrypted.readBytes(), Hex.decode(id) + Hex.decode(s.authorId))
+                if (plain != null) {
+                    target.writeBytes(plain)
+                    if (s.video) makeThumb(id)
+                }
+                plain != null
+            } catch (_: Throwable) {
+                false
+            } finally {
+                encrypted.delete()
+            }
+            handler.post {
+                opening.remove(id)
+                if (find(id) == null) {
+                    deleteFiles(id) // deleted or expired meanwhile
+                } else if (ok) {
+                    change(id) { it.copy(path = target.absolutePath) }
+                    FileLog.add("story", id, if (s.video) "video is here" else "photo is here")
+                    host.contacts().firstOrNull { it.idHex == s.authorId }
+                        ?.let { host.sendNow(it, Envelope.encodeStoryNote(Envelope.STORY_GOT, Hex.decode(id))) }
+                } else {
+                    target.delete()
+                }
+            }
+        }
     }
 
     fun onFailed(id: String) {

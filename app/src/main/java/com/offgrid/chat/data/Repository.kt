@@ -264,8 +264,14 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     }
 
     /** Deletes the files and pictures that belong to messages about to be removed from this phone. */
+    /** A transfer that is waiting or moving must not carry on for a message that is being removed. */
+    private fun stopTransfer(m: Msg) {
+        if (FileState.inFlight(m.fstate)) m.fid?.let { cancelFile(it) }
+    }
+
     private fun dropFilesOf(chatId: String) {
         _messages.value[chatId]?.forEach { m ->
+            stopTransfer(m)
             m.fpath?.let { File(it).delete() }
             m.fid?.let { thumbFile(it).delete() }
         }
@@ -273,8 +279,8 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     fun removeContact(idHex: String) {
         stories.dropAuthor(idHex)
-        _contacts.update { list -> list.filter { it.idHex != idHex } }
         dropFilesOf(idHex)
+        _contacts.update { list -> list.filter { it.idHex != idHex } }
         _messages.update { it - idHex }
         scheduleSave(saveContacts)
         scheduleSave(saveMessages)
@@ -402,6 +408,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     fun deleteForEveryone(chatId: String, msgId: String): String? {
         val msg = findMessage(chatId, msgId) ?: return "Message not found."
         if (!canChange(msg)) return "Only your own messages from the last 24 hours can be deleted for everyone."
+        stopTransfer(msg)
         // the kept copy of a file you sent goes too, so nothing of it is left on this phone
         msg.fpath?.let { File(it).delete() }
         msg.fid?.let { thumbFile(it).delete() }
@@ -413,6 +420,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     /** Removes the message from this phone only. */
     fun deleteForMe(chatId: String, msgId: String) {
         findMessage(chatId, msgId)?.let { m ->
+            stopTransfer(m)
             m.fpath?.let { File(it).delete() }
             m.fid?.let { thumbFile(it).delete() }
         }
@@ -633,6 +641,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
                 override fun sendKept(contact: Contact, plain: ByteArray) = sendEncrypted(GroupMember(contact.idHex, contact.pub), plain)
                 override fun canTransfer() = canReceiveFilesNow()
                 override fun transferIdle() = fileTransfer.idle
+                override fun fileMoving(): Boolean {
+                    val moving = _fileProgress.value.keys
+                    return _messages.value.values.any { list ->
+                        list.any { it.fstate == FileState.SENDING || (it.fstate == FileState.RECEIVING && it.fid in moving) }
+                    }
+                }
                 override fun serve(fileId: String, encrypted: File) {
                     mainHandler.post { fileTransfer.sendMulti(fileId, encrypted) }
                 }
