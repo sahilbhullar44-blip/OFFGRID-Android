@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -1134,13 +1135,19 @@ private fun RequestScreen(repo: Repository, id: String, onBack: () -> Unit, onAc
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
         )
+        val days = remember(messages) { dayStarts(messages.map { it.id to it.ts }) }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             reverseLayout = true,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages.asReversed(), key = { it.id }) { Bubble(it) }
+            items(messages.asReversed(), key = { it.id }) {
+                Column(Modifier.fillMaxWidth()) {
+                if (it.id in days) DayLine(dayLabel(it.ts))
+                Bubble(it)
+                }
+            }
         }
         if (sameName != null) {
             OutlinedButton(
@@ -1504,6 +1511,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                 TextButton(onClick = { repo.replaceContact(contactId, reinstalled.idHex) }) { Text("Same person") }
             }
         }
+        val days = remember(messages) { dayStarts(messages.map { it.id to it.ts }) }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().pointerInput(selected != null) {
                 if (selected != null) detectTapGestures(onTap = { selected = null })
@@ -1513,7 +1521,10 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages.asReversed(), key = { it.id }) { Bubble(
+            items(messages.asReversed(), key = { it.id }) {
+                Column(Modifier.fillMaxWidth()) {
+                if (it.id in days) DayLine(dayLabel(it.ts))
+                Bubble(
                 it,
                 onLongPress = { m -> selected = m },
                 selected = selected?.id == it.id,
@@ -1546,7 +1557,9 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
                         }
                     }
                 },
-            ) }
+            )
+                }
+            }
         }
         if (bytes > 120) {
             Text(
@@ -1766,6 +1779,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
         }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        val days = remember(messages) { dayStarts(messages.map { it.id to it.ts }) }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().pointerInput(selected != null) {
                 if (selected != null) detectTapGestures(onTap = { selected = null })
@@ -1776,6 +1790,8 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(messages.asReversed(), key = { it.id }) { raw ->
+                Column(Modifier.fillMaxWidth()) {
+                if (raw.id in days) DayLine(dayLabel(raw.ts))
                 knownAll.size // names that arrive later redraw the notes and sender names
                 val it = if (raw.system) raw.copy(text = repo.resolveMentions(raw.text)) else raw
                 Bubble(
@@ -1814,6 +1830,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                         }
                     },
                 )
+                }
             }
         }
         if (bytes > 120) {
@@ -2542,6 +2559,28 @@ private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
 internal val reactionChoices = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 private val seenBlue = Color(0xFF34B7F1)
 
+/** A small chip in the middle that says which day the messages below are from. */
+@Composable
+private fun DayLine(label: String, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Text(
+            label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+/** While scrolling, the day of the topmost message stays visible at the top. */
+@Composable
+private fun FloatingDay(state: LazyListState, messages: List<Msg>, modifier: Modifier) {
+    if (!state.isScrollInProgress) return
+    // the list is drawn from the bottom, so the last visible item is the one on top
+    val index = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return
+    val top = messages.getOrNull(messages.size - 1 - index) ?: return
+    DayLine(dayLabel(top.ts), modifier)
+}
+
 @Composable
 private fun Bubble(
     msg: Msg,
@@ -3216,6 +3255,7 @@ private val guideTopics = listOf(
             "Settings holds: Vibration feedback, Pass group files on, Theme, How to use, Blocked people, Keep OFFGRID running, Back up, Restore backup, Logs and Support (Instagram). Blocked people shows the whole list, with Unblock next to each name.",
             "Chats are kept in a database on your phone. It needs no internet. After an update, older chats are moved into it by themselves.",
             "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. It changes only your phone.",
+            "Chats show a date line between days: Today, Yesterday, the weekday for the last week, then the date. While you scroll, the day of the messages on top stays visible.",
             "Me shows your name and short ID, your QR code, Scan a contact, Copy my code as text, Send SOS and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
         ),
