@@ -42,6 +42,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -55,6 +56,10 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val thread = HandlerThread("offgrid-engine").apply { start() }
     private val handler = Handler(thread.looper)
     private val forwardStore = ForwardStore()
+    // Up here on purpose: the engine thread can use these while the rest of this class is still being set up.
+    private val pendingSaves = ConcurrentHashMap<Runnable, Runnable>()
+    /** Links made for a file transfer, which carry messages while they last. */
+    private val nearbyLinks: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val router = Router(identity.id, this, forwardStore)
 
     /** Every 30 s ask neighbours for anything we are missing (covers messages that arrived before we could read them). */
@@ -443,6 +448,9 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         return null
     }
 
+    /** One forwarded file is prepared at a time. */
+    private val forwarding = Executors.newSingleThreadExecutor()
+
     /**
      * Sends a file that is on this phone (one you received) on to another chat, as a new transfer. Returns an error text,
      * or null when it started.
@@ -451,7 +459,12 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         val path = msg.fpath ?: return "This file is not on this phone."
         val file = File(path)
         if (!file.exists()) return "This file is not on this phone."
-        return sendFile(toChatId, Uri.fromFile(file), nameOverride = msg.fname)
+        // Reading and locking a big file takes a while: never on the screen's thread, or the whole app stands still.
+        forwarding.execute {
+            val error = sendFile(toChatId, Uri.fromFile(file), nameOverride = msg.fname)
+            if (error != null) mainHandler.post { android.widget.Toast.makeText(app, error, android.widget.Toast.LENGTH_LONG).show() }
+        }
+        return null
     }
 
     /** This phone's node id (hex), the key of your own reactions. */
@@ -643,6 +656,21 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
             fileBusy = busy
             transport?.setFast(appInForeground && !busy)
         }
+
+        override fun onLinkUp(endpointId: String) {
+            val peer = NEARBY_LINK + endpointId
+            nearbyLinks.add(peer)
+            FileLog.add("net", null, "messages can use the file link too")
+            onPeerUp(peer)
+        }
+
+        override fun onLinkDown(endpointId: String) {
+            val peer = NEARBY_LINK + endpointId
+            nearbyLinks.remove(peer)
+            onPeerDown(peer)
+        }
+
+        override fun onFrame(endpointId: String, frame: ByteArray) = this@Repository.onFrame(NEARBY_LINK + endpointId, frame)
 
         override fun onReceived(fileId: String, encrypted: File) {
             handler.post { if (stories.owns(fileId)) stories.onReceived(fileId, encrypted) else finishReceive(fileId, encrypted) }
@@ -1796,14 +1824,19 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     // ------------------------------------------------------------ Router.Host
 
-    override fun peers(): Collection<String> = transport?.peers() ?: emptyList()
+    override fun peers(): Collection<String> = (transport?.peers() ?: emptyList<String>()) + nearbyLinks
 
     override fun sendTo(peer: String, data: ByteArray) {
-        transport?.send(peer, data)
+        if (peer.startsWith(NEARBY_LINK)) {
+            mainHandler.post { fileTransfer.sendFrame(peer.removePrefix(NEARBY_LINK), data) }
+        } else {
+            transport?.send(peer, data)
+        }
     }
 
     override fun sendBacklog(peer: String, data: ByteArray) {
-        transport?.send(peer, data, backlog = true)
+        // the file link has room for old mail and new alike
+        if (peer.startsWith(NEARBY_LINK)) sendTo(peer, data) else transport?.send(peer, data, backlog = true)
     }
 
     override fun postDelayed(delayMs: Long, block: () -> Unit) {
@@ -2142,7 +2175,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
 
     /** People, not links: one phone with two links counts once; links that have not introduced themselves yet count one each. */
     private fun refreshPeopleCount() {
-        val links = transport?.peers()?.size ?: 0
+        val links = peers().size
         val introduced = linkPeers.size
         _peers.value = linkPeers.values.map { it.idHex }.toSet().size + (links - introduced).coerceAtLeast(0)
     }
@@ -2268,8 +2301,6 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
     private val saveGroups = Runnable { storage.saveGroups(_groups.value) }
     private val saveRead = Runnable { storage.saveReadTimes(_readAt.value) }
     private val saveForward = Runnable { storage.saveForward(forwardStore.snapshot()) }
-
-    private val pendingSaves = ConcurrentHashMap<Runnable, Runnable>()
 
     private fun scheduleSave(task: Runnable) {
         if (restoring) return
@@ -2399,6 +2430,7 @@ class Repository(private val app: Context) : Router.Host, BleTransport.Listener 
         const val TYPING_SHOW_MS = 5_000L
         const val MAX_MESSAGES_PER_CONTACT = 500
         const val SAVE_MS = 600L
+        private const val NEARBY_LINK = "nb:"
         /** The mail carried for others is the biggest file and changes the most in a crowd. */
         const val SAVE_STORE_MS = 3_000L
     }

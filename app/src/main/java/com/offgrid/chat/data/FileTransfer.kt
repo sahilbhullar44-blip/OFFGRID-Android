@@ -52,6 +52,32 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
         /** True while a phone is actually connected and moving a file: the radio is busy, messages should not compete with it. */
         fun onBusy(busy: Boolean) {}
+
+        /**
+         * A phone connected for a file can also carry messages over the same fast link, so chat does not have to push
+         * through Bluetooth while the file is taking the radio.
+         */
+        fun onLinkUp(endpointId: String) {}
+        fun onLinkDown(endpointId: String) {}
+        fun onFrame(endpointId: String, frame: ByteArray) {}
+    }
+
+    private val links = HashSet<String>()
+
+    private fun linkUp(endpointId: String) {
+        if (links.add(endpointId)) listener.onLinkUp(endpointId)
+    }
+
+    private fun linkDown(endpointId: String) {
+        if (links.remove(endpointId)) listener.onLinkDown(endpointId)
+    }
+
+    /** A message travels as bytes longer than the 8 (position) and 1 (got it) that file sharing itself uses. */
+    private fun frameOf(p: Payload): ByteArray? = if (p.type == Payload.Type.BYTES) p.asBytes()?.takeIf { it.size > 8 } else null
+
+    fun sendFrame(endpointId: String, data: ByteArray) {
+        if (endpointId !in links || data.size > com.google.android.gms.nearby.connection.ConnectionsClient.MAX_BYTES_DATA_SIZE) return
+        client.sendPayload(endpointId, Payload.fromBytes(data))
     }
 
     private val client: ConnectionsClient get() = Nearby.getConnectionsClient(app)
@@ -137,6 +163,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
             client.stopAllEndpoints()
         } catch (_: Exception) {
         }
+        links.toList().forEach { linkDown(it) }
         setBusy(false)
         turn?.let { main.removeCallbacks(it) }
         // closing: anything asked for now waits in the queue, and only one "start next" is ever pending
@@ -243,6 +270,10 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 connected(fileId)
                 client.acceptConnection(endpointId, object : PayloadCallback() {
                     override fun onPayloadReceived(endpointId: String, payload: Payload) {
+                        frameOf(payload)?.let {
+                            listener.onFrame(endpointId, it)
+                            return
+                        }
                         val off = offsetOf(payload)
                         if (off != null) {
                             FileLog.add("send", fileId, "receiver already has $off of $total bytes, streaming the rest")
@@ -279,7 +310,12 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
             override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
                 FileLog.add("send", fileId, "connection result: ${result.status.statusCode} ${result.status.statusMessage ?: ""}")
-                if (result.status.isSuccess) client.stopAdvertising() else fail(fileId)
+                if (result.status.isSuccess) {
+                    client.stopAdvertising()
+                    linkUp(endpointId)
+                } else {
+                    fail(fileId)
+                }
             }
 
             override fun onBandwidthChanged(endpointId: String, info: com.google.android.gms.nearby.connection.BandwidthInfo) {
@@ -294,6 +330,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
             override fun onDisconnected(endpointId: String) {
                 FileLog.add("send", fileId, "disconnected")
+                linkDown(endpointId)
             }
         }
         val options = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()
@@ -320,6 +357,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 connected(fileId)
                 client.acceptConnection(endpointId, object : PayloadCallback() {
                     override fun onPayloadReceived(endpointId: String, p: Payload) {
+                        frameOf(p)?.let { listener.onFrame(endpointId, it) }
                         if (p.type == Payload.Type.STREAM) {
                             streamId = p.id
                             readStream(fileId, gen, endpointId, p, part, expected)
@@ -340,6 +378,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                 if (result.status.isSuccess) {
                     val have = java.nio.ByteBuffer.allocate(8).putLong(if (part.exists()) part.length() else 0L).array()
                     client.sendPayload(endpointId, Payload.fromBytes(have))
+                    linkUp(endpointId)
                 } else {
                     fail(fileId)
                 }
@@ -357,6 +396,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
 
             override fun onDisconnected(endpointId: String) {
                 FileLog.add("recv", fileId, "disconnected")
+                linkDown(endpointId)
             }
         }
         val discovery = object : EndpointDiscoveryCallback() {
@@ -441,6 +481,10 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
         FileLog.add("group-send", fileId, "advertising for the group, encrypted size ${encrypted.length()}")
         val payloadCallback = object : PayloadCallback() {
             override fun onPayloadReceived(endpointId: String, payload: Payload) {
+                frameOf(payload)?.let {
+                    listener.onFrame(endpointId, it)
+                    return
+                }
                 val member = memberOfEndpoint[endpointId] ?: return
                 val off = offsetOf(payload)
                 if (off != null) {
@@ -494,6 +538,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
                     linked = true
                     setBusy(true)
                     listener.onMemberActive(fileId, member)
+                    linkUp(endpointId)
                 } else {
                     serving.remove(endpointId)
                     listener.onMemberFailed(fileId, member)
@@ -501,6 +546,7 @@ class FileTransfer(private val app: Context, private val listener: Listener) {
             }
 
             override fun onDisconnected(endpointId: String) {
+                linkDown(endpointId)
                 serving.remove(endpointId)
                 if (serving.isEmpty() && running == fileId) {
                     // nobody connected any more: others in line may have their turn

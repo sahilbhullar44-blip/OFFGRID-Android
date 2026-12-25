@@ -14,6 +14,8 @@ class Storage(private val dir: File) {
         dir.mkdirs()
     }
 
+    private val chats = MessageDb(File(dir, "messages.db"))
+
     var name: String
         get() = read("name.txt").trim()
         set(value) = write("name.txt", value.trim())
@@ -100,6 +102,7 @@ class Storage(private val dir: File) {
     /** Deletes everything (used before a restore replaces this phone's identity). */
     @Synchronized
     fun wipe() {
+        chats.close()
         dir.listFiles()?.forEach { it.delete() }
     }
 
@@ -192,7 +195,30 @@ class Storage(private val dir: File) {
 
     fun saveNames(map: Map<String, String>) = write("names.json", JSONObject(map).toString())
 
-    fun loadMessages(): List<Msg> = parse("messages.json") { o -> msgOf(o) }
+    /**
+     * Chats from the database. A file left by an earlier version is moved in first and then kept, renamed, so nothing is
+     * lost if the move goes wrong.
+     */
+    fun loadMessages(): List<Msg> {
+        val old = File(dir, "messages.json")
+        if (old.exists()) {
+            val list = parse("messages.json") { o -> msgOf(o) }
+            try {
+                chats.load { msgOf(it) }
+                chats.save(list) { encodeMessage(it).toString() }
+                old.renameTo(File(dir, "messages.json.old"))
+            } catch (e: Exception) {
+                FileLog.add("app", null, "could not move chats into the database yet: $e")
+            }
+            return list
+        }
+        return try {
+            chats.load { msgOf(it) }
+        } catch (e: Exception) {
+            FileLog.add("app", null, "could not read the chat database: $e")
+            emptyList()
+        }
+    }
 
     fun decodeMessages(array: JSONArray): List<Msg> = (0 until array.length()).mapNotNull {
         try {
@@ -226,39 +252,43 @@ class Storage(private val dir: File) {
             reactions = o.optJSONObject("r")?.let { r -> r.keys().asSequence().associateWith { k -> r.getString(k) } } ?: emptyMap(),
         )
 
-    fun saveMessages(list: List<Msg>) = write("messages.json", encodeMessages(list).toString())
-
-    fun encodeMessages(list: List<Msg>): JSONArray =
-        JSONArray().also { arr ->
-            list.forEach {
-                arr.put(
-                    JSONObject()
-                        .put("id", it.id).put("c", it.contactId).put("t", it.text)
-                        .put("o", it.outgoing).put("ts", it.ts).put("d", it.delivered)
-                        .also { o ->
-                            if (it.senderId != null) o.put("s", it.senderId)
-                            if (it.gmid != null) o.put("g", it.gmid)
-                            if (it.edited) o.put("e", true)
-                            if (it.deleted) o.put("x", true)
-                            if (it.seen) o.put("sn", true)
-                            if (it.system) o.put("sy", true)
-                            if (it.fkey != null) o.put("fk", it.fkey)
-                            if (it.fwd) o.put("fw", true)
-                            if (it.qa != null && it.qt != null) {
-                                o.put("qa", it.qa)
-                                o.put("qt", it.qt)
-                            }
-                            if (it.fid != null) {
-                                o.put("fi", it.fid).put("fz", it.fsize)
-                                if (it.fname != null) o.put("fn", it.fname)
-                                if (it.fstate != null) o.put("fs", it.fstate)
-                                if (it.fpath != null) o.put("fp", it.fpath)
-                            }
-                            if (it.reactions.isNotEmpty()) o.put("r", JSONObject(it.reactions))
-                        },
-                )
-            }
+    fun saveMessages(list: List<Msg>) {
+        try {
+            chats.save(list) { encodeMessage(it).toString() }
+        } catch (e: Exception) {
+            FileLog.add("app", null, "could not save chats in the database, keeping them in a file: $e")
+            // picked up and moved into the database at the next start
+            write("messages.json", encodeMessages(list).toString())
         }
+    }
+
+    fun encodeMessages(list: List<Msg>): JSONArray = JSONArray().also { arr -> list.forEach { arr.put(encodeMessage(it)) } }
+
+    private fun encodeMessage(it: Msg): JSONObject =
+        JSONObject()
+            .put("id", it.id).put("c", it.contactId).put("t", it.text)
+            .put("o", it.outgoing).put("ts", it.ts).put("d", it.delivered)
+            .also { o ->
+                if (it.senderId != null) o.put("s", it.senderId)
+                if (it.gmid != null) o.put("g", it.gmid)
+                if (it.edited) o.put("e", true)
+                if (it.deleted) o.put("x", true)
+                if (it.seen) o.put("sn", true)
+                if (it.system) o.put("sy", true)
+                if (it.fkey != null) o.put("fk", it.fkey)
+                if (it.fwd) o.put("fw", true)
+                if (it.qa != null && it.qt != null) {
+                    o.put("qa", it.qa)
+                    o.put("qt", it.qt)
+                }
+                if (it.fid != null) {
+                    o.put("fi", it.fid).put("fz", it.fsize)
+                    if (it.fname != null) o.put("fn", it.fname)
+                    if (it.fstate != null) o.put("fs", it.fstate)
+                    if (it.fpath != null) o.put("fp", it.fpath)
+                }
+                if (it.reactions.isNotEmpty()) o.put("r", JSONObject(it.reactions))
+            }
 
     fun loadAlerts(): List<SosAlert> = parse("alerts.json") { o ->
         SosAlert(
