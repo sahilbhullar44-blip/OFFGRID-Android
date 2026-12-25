@@ -535,8 +535,12 @@ private fun Shell(repo: Repository) {
             }
         }
         if (screen is Screen.Chats || (screen is Screen.Stories && !storyFull) || screen is Screen.Me || screen is Screen.Settings) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            Row(Modifier.fillMaxWidth()) {
+            // a floating rounded bar with icons only
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).clip(RoundedCornerShape(36.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val allMessages by repo.messages.collectAsState()
                 val readTimes by repo.readAt.collectAsState()
                 val totalUnread = allMessages.entries.sumOf { (id, list) -> unreadCount(list, readTimes[id] ?: 0L) }
@@ -564,28 +568,38 @@ private fun StatusBanner(text: String, action: String, onAction: () -> Unit) {
 
 @Composable
 private fun TabButton(label: String, active: Boolean, modifier: Modifier, badge: Int = 0, onClick: () -> Unit) {
-    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    // the open tab is white on a round blue circle
+    val tint = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     val tabHaptic = LocalHapticFeedback.current
-    Column(
-        modifier.clickable {
-            buzz(tabHaptic, HapticFeedbackType.TextHandleMove)
-            onClick()
-        }.padding(vertical = 8.dp).semantics { contentDescription = label },
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(52.dp).clip(CircleShape)
+                .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+                .clickable {
+                    buzz(tabHaptic, HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .semantics { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) {
             Canvas(Modifier.size(26.dp)) {
                 scale(size.width / 24f, pivot = Offset.Zero) {
-                    val line = Stroke(width = if (active) 2.4f else 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val line = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     if (label.startsWith("Chats")) {
-                        // a speech bubble
+                        // a round speech bubble with two lines of text
                         drawPath(
                             Path().apply {
-                                moveTo(5f, 4f); lineTo(19f, 4f); lineTo(21f, 6f); lineTo(21f, 15f); lineTo(19f, 17f)
-                                lineTo(11f, 17f); lineTo(6f, 21f); lineTo(6f, 17f); lineTo(5f, 17f); lineTo(3f, 15f); lineTo(3f, 6f); close()
+                                moveTo(12f, 3f)
+                                cubicTo(17f, 3f, 21f, 7f, 21f, 12f)
+                                cubicTo(21f, 17f, 17f, 21f, 12f, 21f)
+                                lineTo(3f, 21f); lineTo(3f, 12f)
+                                cubicTo(3f, 7f, 7f, 3f, 12f, 3f)
+                                close()
                             },
                             tint, style = line,
                         )
+                        drawLine(tint, Offset(8f, 10f), Offset(16f, 10f), strokeWidth = 2f, cap = StrokeCap.Round)
+                        drawLine(tint, Offset(8f, 14f), Offset(13f, 14f), strokeWidth = 2f, cap = StrokeCap.Round)
                     } else if (label == "Stories") {
                         // a ring with a dot in the middle
                         drawCircle(tint, radius = 9f, center = Offset(12f, 12f), style = line)
@@ -612,14 +626,14 @@ private fun TabButton(label: String, active: Boolean, modifier: Modifier, badge:
                     }
                 }
             }
-            if (badge > 0) {
-                Box(
-                    Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-4).dp).clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary).padding(horizontal = 5.dp, vertical = 1.dp),
-                ) { Text(if (badge > 99) "99+" else badge.toString(), fontSize = 10.sp, color = MaterialTheme.colorScheme.onPrimary) }
-            }
         }
-        Text(label.substringBefore(" ("), fontSize = 11.sp, color = tint, fontWeight = if (active) FontWeight.Medium else FontWeight.Normal)
+        if (badge > 0) {
+            // outside the round button so it is not cut off
+            Box(
+                Modifier.align(Alignment.Center).offset(x = 14.dp, y = (-14).dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error).padding(horizontal = 5.dp, vertical = 1.dp),
+            ) { Text(if (badge > 99) "99+" else badge.toString(), fontSize = 10.sp, color = Color.White) }
+        }
     }
 }
 
@@ -3194,7 +3208,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "Settings and screens",
         listOf(
-            "The bottom bar has four tabs: Chats, Stories, Me and Settings. A number on a tab shows what is new.",
+            "The bottom bar has four icons: Chats (speech bubble), Stories (ring), Me (person) and Settings (gear). A blue circle marks the open one, and a red number shows what is new.",
             "Settings holds: Vibration feedback, Pass group files on, How to use, Blocked people, Keep OFFGRID running, Back up, Restore backup, Logs and Support (Instagram). Blocked people shows the whole list, with Unblock next to each name.",
             "Chats are kept in a database on your phone. It needs no internet. After an update, older chats are moved into it by themselves.",
             "Me shows your name and short ID, your QR code, Scan a contact, Copy my code as text, Send SOS and the app Version.",
