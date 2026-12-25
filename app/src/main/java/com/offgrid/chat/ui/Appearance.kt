@@ -88,6 +88,13 @@ object Appearance {
         private set
     var chatHex by mutableStateOf(0x1B2430)
         private set
+    var mode by mutableStateOf(0)
+        private set
+    var accent by mutableStateOf(0)
+        private set
+    var chat by mutableStateOf(0)
+        private set
+
     /** The colours in use now. An own colour is made darker or lighter if text would be unreadable. */
     fun accentColors(): Accent {
         if (accent < accents.size) return accents[accent]
