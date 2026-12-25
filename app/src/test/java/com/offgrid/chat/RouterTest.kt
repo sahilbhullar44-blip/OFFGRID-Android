@@ -151,6 +151,27 @@ class RouterTest {
     }
 
     @Test
+    fun aPhoneStillCarryingADeliveredMessageIsTold() {
+        host.peerList.addAll(listOf("a", "b", "c"))
+        val message = packet(PacketType.DM, 7, alice, bob)
+        router.onReceive("a", message.encode())
+        router.onReceive("b", packet(PacketType.ACK, 7, bob, alice, message.id).encode())
+        host.flush()
+        host.sent.clear()
+        // "c" missed the confirmation and lists the message as one it carries
+        router.onReceive("c", Packet(PacketType.HAVE, 1, newId(), alice, Packet.ZERO_ID, now, message.id).encode())
+        assertEquals(1, host.sentTo("c", PacketType.ACK).size)
+        // and if it sends the message itself, it is not taken on again
+        host.sent.clear()
+        now += Router.SYNC_RESEND_MS + 1
+        router.onReceive("c", message.encode())
+        host.flush()
+        assertEquals(1, host.sentTo("c", PacketType.ACK).size)
+        assertEquals(0, host.sent.count { it.second.type == PacketType.DM })
+        assertTrue(!router.store.contains(message.idHex))
+    }
+
+    @Test
     fun duplicatesAreDropped() {
         host.peerList.add("p1")
         val raw = packet(PacketType.DM, 7, alice, me).encode()

@@ -67,6 +67,10 @@ class Router(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?): Boolean =
             size > MAX_SEEN
     }
+    // messages known to have arrived -> the confirmation, to show a phone that still carries one of them
+    private val delivered = object : LinkedHashMap<String, ByteArray>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > MAX_DELIVERED
+    }
     // link -> who is on the other end (from its INTRO), so a message can be handed straight to its receiver
     private val peerIds = HashMap<String, ByteArray>()
     // link -> ids we already told that neighbour we hold
@@ -80,9 +84,9 @@ class Router(
     }
 
     /** Send a packet to the phones in range right now only: not kept, not resent later. For short-lived signals. */
-    @Synchronized
     fun peerCount(): Int = host.peers().size
 
+    @Synchronized
     fun sendEphemeral(packet: Packet) {
         seen[packet.idHex] = HashSet()
         val data = packet.encode()
@@ -139,6 +143,12 @@ class Router(
             return
         }
         val key = packet.idHex
+        // a late copy of something that already arrived: do not carry it again, tell that phone instead
+        if (packet.type == PacketType.DM && !packet.recipient.contentEquals(myId) && delivered.containsKey(key)) {
+            seen.getOrPut(key) { HashSet() }.add(peer)
+            tellDelivered(peer, key)
+            return
+        }
         var heardFrom = seen[key]
         if (heardFrom == null && store.contains(key)) {
             // Kept from before an app restart: we already have it, so it is not new.
@@ -186,6 +196,7 @@ class Router(
                         val tag = if (size > Packet.ID_SIZE) packet.payload.copyOfRange(Packet.ID_SIZE, size) else null
                         if (host.verifyAck(id, packet.sender, tag)) {
                             store.remove(idHex)
+                            delivered[idHex] = raw
                             com.offgrid.chat.data.FileLog.add("msg", idHex, "delivery confirmation (ack) for me")
                             host.onAck(id)
                         } else {
@@ -195,6 +206,7 @@ class Router(
                     } else {
                         // relays cannot check it (only the two people share the key); they drop their copy and pass it on
                         store.remove(idHex)
+                        delivered[idHex] = raw
                         count("acks passed on")
                         relay(packet)
                     }
@@ -236,6 +248,29 @@ class Router(
             offset += Packet.ID_SIZE
             if (seen[id] != null || store.contains(id)) seen.getOrPut(id) { HashSet() }.add(peer)
         }
+        tellDeliveredAmong(peer, have.payload)
+    }
+
+    /** The neighbour listed what it carries: answer for those that have already arrived. */
+    private fun tellDeliveredAmong(peer: String, ids: ByteArray) {
+        var offset = 0
+        var told = 0
+        while (offset + Packet.ID_SIZE <= ids.size && told < MAX_SYNC_SEND) {
+            val id = Hex.encode(ids.copyOfRange(offset, offset + Packet.ID_SIZE))
+            offset += Packet.ID_SIZE
+            if (delivered.containsKey(id) && tellDelivered(peer, id)) told++
+        }
+    }
+
+    private fun tellDelivered(peer: String, id: String): Boolean {
+        val ack = delivered[id] ?: return false
+        val now = clock()
+        val k = "done|$peer|$id"
+        val last = syncSent[k]
+        if (last != null && now - last < SYNC_RESEND_MS) return false
+        syncSent[k] = now
+        host.sendBacklog(peer, ack)
+        return true
     }
 
     /** Tell every current neighbour what we carry, so they send us anything we are missing. */
@@ -264,6 +299,7 @@ class Router(
         // A hello only lists the newest few messages, so older ones always look "missing". What that phone listed,
         // or gave us itself, it already has: never send it back. Anything else is sent at most once per few minutes.
         theirs.forEach { seen[it]?.add(peer) }
+        tellDeliveredAmong(peer, hello.payload)
         val now = clock()
         var skipped = 0
         var theyHave = 0
@@ -418,6 +454,7 @@ class Router(
         const val ACK_TAG_SIZE = 8
         const val CROWD_JITTER_MS = 40
         const val MAX_PUSH = 25
+        const val MAX_DELIVERED = 5_000
         const val PUSH_DEBOUNCE_MS = 10_000L
         // Only a guard against a phone gone wild: one neighbour can be passing on the mail of a whole crowd.
         const val MSG_BURST = 300.0

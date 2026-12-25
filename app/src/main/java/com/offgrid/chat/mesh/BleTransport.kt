@@ -80,6 +80,7 @@ class BleTransport(
         var timeout: Runnable? = null
         /** New messages, confirmations and notes: they go before the backlog. */
         val urgent = ArrayDeque<ByteArray>()
+        var upSince = 0L
         /** Old mail being passed on. */
         val queue = ArrayDeque<ByteArray>()
         /** The line whose frame is half sent; it must finish before the other line may start. */
@@ -423,7 +424,11 @@ class BleTransport(
         // Android gets unreliable when several connections are being set up at once: one at a time
         if (connecting.isNotEmpty()) return
         val clientLinks = links.values.count { !it.serverSide } + connecting.size
-        if (clientLinks >= MAX_LINKS) return
+        if (clientLinks >= MAX_LINKS) {
+            leftOutAt = SystemClock.elapsedRealtime() // someone is in range that there is no room for
+            return
+        }
+        if (SystemClock.elapsedRealtime() < (restedTags[tagHex] ?: 0L)) return
         val now = SystemClock.elapsedRealtime()
         if (now - (lastAttempt[address] ?: -RETRY_BACKOFF_MS) < RETRY_BACKOFF_MS) return
         lastAttempt[address] = now
@@ -455,6 +460,28 @@ class BleTransport(
                 connectingTags.remove(tagHex)
             }
         }, CONNECT_TIMEOUT_MS)
+    }
+
+    private var leftOutAt = -1_000_000L
+    private var rotatedAt = 0L
+    private val restedTags = HashMap<String, Long>() // tag -> not to be connected again before this
+
+    /**
+     * With more phones around than one can hold, the same few would stay linked for ever and a part of the crowd could
+     * end up as an island. So now and then the oldest link makes room for someone else. Nothing is lost: what was not
+     * delivered is offered again on the new link.
+     */
+    private fun makeRoom() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - leftOutAt > 30_000L || now - rotatedAt < ROTATE_MS) return
+        val ours = links.values.filter { !it.serverSide && it.up }
+        if (ours.size < MAX_LINKS) return
+        val oldest = ours.filter { it.urgent.isEmpty() && it.midFrame == null && (it.pipe?.writingSince ?: 0L) == 0L }
+            .minByOrNull { it.upSince } ?: return
+        rotatedAt = now
+        oldest.tagHex?.let { restedTags[it] = now + ROTATE_MS }
+        com.offgrid.chat.data.FileLog.add("ble", null, "crowd: letting go of ${oldest.address.takeLast(5)} to reach a phone there was no room for")
+        closeLink(oldest)
     }
 
     /** address -> tag of the device we are currently connecting to. */
@@ -700,6 +727,7 @@ class BleTransport(
                     closeLink(link)
                 }
             }
+            makeRoom()
             handler.postDelayed(this, WATCHDOG_MS)
         }
     }
@@ -708,6 +736,7 @@ class BleTransport(
         if (link.up) return
         link.lastRx = System.currentTimeMillis()
         link.up = true
+        link.upSince = SystemClock.elapsedRealtime()
         updatePeers()
         listener.onPeerUp(link.address)
     }
@@ -880,6 +909,7 @@ class BleTransport(
         const val MANUFACTURER_ID = 0xFFFF
         const val TAG_SIZE = 4
         const val MAX_LINKS = 6
+        const val ROTATE_MS = 3 * 60_000L
         const val WATCHDOG_MS = 20_000L
         const val DEAD_LINK_MS = 100_000L
         const val REQUEST_MTU = 247
