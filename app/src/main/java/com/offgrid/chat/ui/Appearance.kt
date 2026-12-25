@@ -1,6 +1,15 @@
 package com.offgrid.chat.ui
 
 import android.content.Context
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.Canvas
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -183,7 +192,7 @@ fun ChatTheme(modifier: Modifier = Modifier.fillMaxSize(), content: @Composable 
     }
 }
 
-/** A colour typed as a code like #1E90FF, or mixed with three sliders. */
+/** A colour picked on a round colour wheel, or typed as a code like #1E90FF. */
 @Composable
 private fun HexPicker(value: Int, onChange: (Int) -> Unit) {
     var text by remember(value) { mutableStateOf("#%06X".format(value)) }
@@ -201,34 +210,66 @@ private fun HexPicker(value: Int, onChange: (Int) -> Unit) {
                 modifier = Modifier.padding(start = 12.dp).weight(1f),
             )
         }
-        listOf("R" to 16, "G" to 8, "B" to 0).forEach { (name, shift) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(name, fontSize = 13.sp, modifier = Modifier.width(20.dp))
-                Slider(
-                    value = ((value shr shift) and 0xFF).toFloat(),
-                    onValueChange = { onChange((value and (0xFF shl shift).inv()) or (it.toInt() shl shift)) },
-                    valueRange = 0f..255f,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+        ColourWheel(value, onChange)
     }
 }
 
-private fun Modifier.chatDots(on: Boolean, color: Color): Modifier = if (!on) this else drawBehind {
-    val step = 22.dp.toPx()
-    val r = 1.3.dp.toPx()
-    val dot = color.copy(alpha = 0.25f)
-    var y = step / 2
-    while (y < size.height) {
-        var x = step / 2
-        while (x < size.width) {
-            drawCircle(dot, radius = r, center = Offset(x, y))
-            x += step
+/** The round picker: around the circle is the colour, towards the middle it gets paler. */
+@Composable
+private fun ColourWheel(value: Int, onChange: (Int) -> Unit) {
+    // kept apart from [value] so the hue is not lost when the colour is black or white
+    var hsv by remember { mutableStateOf(toHsv(value)) }
+    if (fromHsv(hsv) != value) hsv = toHsv(value)
+    val change by rememberUpdatedState(onChange)
+
+    fun set(hue: Float = hsv[0], strength: Float = hsv[1], brightness: Float = hsv[2]) {
+        hsv = floatArrayOf(hue, strength, brightness)
+        change(fromHsv(hsv))
+    }
+
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Canvas(
+            Modifier.size(220.dp).semantics { contentDescription = "Colour wheel" }.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val radius = size.width / 2f
+                    fun pick(at: Offset) {
+                        val (hue, strength) = wheelPick(at.x - radius, at.y - radius, radius)
+                        set(hue = hue, strength = strength)
+                    }
+                    // a touch in a corner outside the circle still scrolls the page
+                    if ((down.position - Offset(radius, radius)).getDistance() > radius) return@awaitEachGesture
+                    down.consume()
+                    pick(down.position)
+                    while (true) {
+                        val move = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (!move.pressed) break
+                        move.consume()
+                        pick(move.position)
+                    }
+                }
+            },
+        ) {
+            val radius = size.width / 2f
+            drawCircle(Brush.sweepGradient((0..6).map { Color.hsv((it * 60f) % 360f, 1f, 1f) }))
+            drawCircle(Brush.radialGradient(listOf(Color.White, Color.White.copy(alpha = 0f)), radius = radius))
+            // a ring marks the picked spot
+            val angle = Math.toRadians(hsv[0].toDouble())
+            val spot = center + Offset(kotlin.math.cos(angle).toFloat(), kotlin.math.sin(angle).toFloat()) * (hsv[1] * radius)
+            drawCircle(Color(0xFF000000.toInt() or value), radius = 11.dp.toPx(), center = spot)
+            drawCircle(Color.White, radius = 11.dp.toPx(), center = spot, style = Stroke(3.dp.toPx()))
+            drawCircle(Color.Black, radius = 13.dp.toPx(), center = spot, style = Stroke(1.dp.toPx()))
         }
-        y += step
+        Text("Brightness", fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        Slider(value = hsv[2], onValueChange = { set(brightness = it) }, valueRange = 0f..1f)
     }
 }
+
+private fun toHsv(value: Int): FloatArray =
+    FloatArray(3).also { android.graphics.Color.colorToHSV(0xFF000000.toInt() or value, it) }
+
+private fun fromHsv(hsv: FloatArray): Int = android.graphics.Color.HSVToColor(hsv) and 0xFFFFFF
+
 
 /** Settings, Theme: a full page with a live preview on top. */
 @Composable
