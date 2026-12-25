@@ -1512,8 +1512,9 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             }
         }
         val days = remember(messages) { dayStarts(messages.map { it.id to it.ts }) }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth().pointerInput(selected != null) {
+            Modifier.fillMaxSize().pointerInput(selected != null) {
                 if (selected != null) detectTapGestures(onTap = { selected = null })
             },
             state = listState,
@@ -1560,6 +1561,8 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             )
                 }
             }
+        }
+            FloatingDay(listState, messages, Modifier.align(Alignment.TopCenter))
         }
         if (bytes > 120) {
             Text(
@@ -1780,8 +1783,9 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         val days = remember(messages) { dayStarts(messages.map { it.id to it.ts }) }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth().pointerInput(selected != null) {
+            Modifier.fillMaxSize().pointerInput(selected != null) {
                 if (selected != null) detectTapGestures(onTap = { selected = null })
             },
             state = listState,
@@ -1832,6 +1836,8 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
                 )
                 }
             }
+        }
+            FloatingDay(listState, messages, Modifier.align(Alignment.TopCenter))
         }
         if (bytes > 120) {
             Text(
