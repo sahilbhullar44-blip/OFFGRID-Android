@@ -65,7 +65,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -920,7 +919,7 @@ private fun ChatsScreen(
     }
 
     deleteTarget?.let { target ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete ${target.name}?") },
             text = { Text("The contact and the conversation are deleted from this phone.") },
@@ -935,7 +934,7 @@ private fun ChatsScreen(
     }
 
     deleteGroup?.let { target ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { deleteGroup = null },
             title = { Text((if (repo.isAdmin(target)) "Delete " else "Leave ") + target.name + "?") },
             text = { Text(if (repo.isAdmin(target)) "You are the admin: the group ends for everyone." else "You leave the group and its messages are deleted from this phone.") },
@@ -965,7 +964,7 @@ private fun ChatsScreen(
         )
     }
     deleteList?.let { name ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { deleteList = null },
             title = { Text("Delete the list $name?") },
             text = { Text("Only the list is deleted. The chats stay.") },
@@ -1369,7 +1368,7 @@ private fun AlertsBlock(
 @Composable
 private fun AddContactDialog(onDismiss: () -> Unit, onScan: () -> Unit, onPaste: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add contact") },
         text = {
@@ -1590,41 +1589,29 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
             }
         } else {
         if (editing == null) PasteFileBar { m -> withWifiPermission { repo.forwardFile(contactId, m)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }; forgetCopiedFile() } }
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (editing == null) {
-                TextButton(
-                    onClick = { withWifiPermission { picker.launch("*/*") } },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text("\uD83D\uDCCE", fontSize = 20.sp) }
-            }
-            TextField(
-                value = field,
-                onValueChange = { v ->
-                    val it = v.text
-                    if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) field = v
-                    if (it.isNotEmpty() && editing == null) repo.typing(contactId)
+        MessageBar(
+            value = field,
+            onValueChange = { v ->
+                val it = v.text
+                if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) field = v
+                if (it.isNotEmpty() && editing == null) repo.typing(contactId)
+            },
+            placeholder = "Message",
+            colors = fieldColors(),
+            editing = editing != null,
+            onAttach = if (editing != null) null else { mime -> withWifiPermission { picker.launch(mime) } },
+            onSend = {
+                val target = editing
+                if (target != null) {
+                    repo.editMessage(contactId, target.id, text)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }
+                    editing = null
+                } else {
+                    repo.sendMessage(contactId, text, quote = replyTo?.let { repo.quoteFor(it) })
+                    replyTo = null
+                }
+                field = TextFieldValue("")
                 },
-                placeholder = { Text("Message") },
-                colors = fieldColors(),
-                shape = RoundedCornerShape(20.dp),
-                maxLines = 4,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                onClick = {
-                    val target = editing
-                    if (target != null) {
-                        repo.editMessage(contactId, target.id, text)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }
-                        editing = null
-                    } else {
-                        repo.sendMessage(contactId, text, quote = replyTo?.let { repo.quoteFor(it) })
-                        replyTo = null
-                    }
-                    field = TextFieldValue("")
-                },
-                enabled = text.isNotBlank(),
-            ) { Text(if (editing != null) "Save" else "Send") }
-        }
+        )
         }
     }
 
@@ -1646,7 +1633,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     forwarding?.let { m -> ForwardDialog(repo, m, onDismiss = { forwarding = null }) }
 
     if (confirmDeleteContact) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { confirmDeleteContact = false },
             title = { Text("Remove ${contact?.name.orEmpty()}?") },
             text = { Text("The contact and this conversation are deleted from this phone.") },
@@ -1661,7 +1648,7 @@ private fun ChatScreen(repo: Repository, contactId: String, onBack: () -> Unit) 
     }
 
     if (confirmRemove) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { confirmRemove = false },
             title = { Text("Block ${contact?.name.orEmpty()}?") },
             text = { Text("They cannot message you. The chat stays here, and when you unblock they continue from where you left off.") },
@@ -1855,41 +1842,29 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
             }
         }
         if (editing == null) PasteFileBar { m -> withWifiPermission { repo.forwardFile(chatId, m)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }; forgetCopiedFile() } }
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (editing == null) {
-                TextButton(
-                    onClick = { withWifiPermission { picker.launch("*/*") } },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text("\uD83D\uDCCE", fontSize = 20.sp) }
-            }
-            TextField(
-                value = field,
-                onValueChange = { v ->
-                    val it = v.text
-                    if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) field = v
-                    if (it.isNotEmpty() && editing == null) repo.typing(chatId)
+        MessageBar(
+            value = field,
+            onValueChange = { v ->
+                val it = v.text
+                if (it.toByteArray(Charsets.UTF_8).size <= Repository.MAX_TEXT_BYTES) field = v
+                if (it.isNotEmpty() && editing == null) repo.typing(chatId)
+            },
+            placeholder = "Message the group",
+            colors = fieldColors(),
+            editing = editing != null,
+            onAttach = if (editing != null) null else { mime -> withWifiPermission { picker.launch(mime) } },
+            onSend = {
+                val target = editing
+                if (target != null) {
+                    repo.editMessage(chatId, target.id, text)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }
+                    editing = null
+                } else {
+                    repo.sendGroupMessage(chatId, text, quote = replyTo?.let { repo.quoteFor(it) })
+                    replyTo = null
+                }
+                field = TextFieldValue("")
                 },
-                placeholder = { Text("Message the group") },
-                colors = fieldColors(),
-                shape = RoundedCornerShape(20.dp),
-                maxLines = 4,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                onClick = {
-                    val target = editing
-                    if (target != null) {
-                        repo.editMessage(chatId, target.id, text)?.let { Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show() }
-                        editing = null
-                    } else {
-                        repo.sendGroupMessage(chatId, text, quote = replyTo?.let { repo.quoteFor(it) })
-                        replyTo = null
-                    }
-                    field = TextFieldValue("")
-                },
-                enabled = text.isNotBlank(),
-            ) { Text(if (editing != null) "Save" else "Send") }
-        }
+        )
     }
 
     if (showMembers && group != null) MembersDialog(repo, group, onDismiss = { showMembers = false })
@@ -1899,7 +1874,7 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     forwarding?.let { m -> ForwardDialog(repo, m, onDismiss = { forwarding = null }) }
 
     if (confirmRemove) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { confirmRemove = false },
             title = { Text((if (group != null && repo.isAdmin(group)) "Delete " else "Leave ") + group?.name.orEmpty() + "?") },
             text = { Text(if (group != null && repo.isAdmin(group)) "You are the admin: the group ends for everyone." else "You leave the group and its messages are deleted from this phone.") },
@@ -1914,6 +1889,19 @@ private fun GroupChatScreen(repo: Repository, chatId: String, onBack: () -> Unit
     }
 }
 
+/** One person in the members list: letter, name, a small note and what can be done. */
+@Composable
+private fun MemberRow(name: String, note: String?, modifier: Modifier = Modifier, actions: @Composable () -> Unit = {}) {
+    Row(modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Initial(name)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(name, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (note != null) Text(note, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        actions()
+    }
+}
+
 @Composable
 private fun MembersDialog(repo: Repository, group: Group, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -1925,38 +1913,56 @@ private fun MembersDialog(repo: Repository, group: Group, onDismiss: () -> Unit)
     val candidates = contacts.filter { c -> group.members.none { it.idHex == c.idHex } }
     fun toast(error: String?) { if (error != null) Toast.makeText(context, error, Toast.LENGTH_SHORT).show() }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (adding) "Add to ${group.name}" else "Members") },
+        title = {
+            Column {
+                Text(if (adding) "Add to ${group.name}" else "Members")
+                if (!adding) {
+                    Text(
+                        "${group.members.size + 1} people in ${group.name}",
+                        fontSize = 13.sp, fontWeight = FontWeight.Normal,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
         text = {
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 if (adding) {
                     if (candidates.isEmpty()) Text("All your contacts are already in this group.")
                     candidates.forEach { c ->
-                        Text(
-                            c.name,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                toast(repo.addGroupMember(group.chatId, c.idHex))
-                                adding = false
-                            }.padding(vertical = 12.dp),
-                        )
+                        MemberRow(c.name, null, Modifier.clickable {
+                            toast(repo.addGroupMember(group.chatId, c.idHex))
+                            adding = false
+                        })
                     }
                 } else {
-                    Text("You" + if (admin) " · admin" else "", modifier = Modifier.padding(vertical = 8.dp))
+                    if (admin && group.members.size < Group.MAX_OTHERS) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { adding = true }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("+", fontSize = 22.sp, color = MaterialTheme.colorScheme.primary) }
+                            Text("Add member", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    }
+                    MemberRow("You", if (admin) "Admin" else null)
                     group.members.forEach { m ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                (known[m.idHex] ?: repo.nameOf(m.idHex)) + if (m.idHex == group.adminId) " · admin" else "",
-                                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-                            )
-                            if (contacts.none { it.idHex == m.idHex }) {
+                        val saved = contacts.any { it.idHex == m.idHex }
+                        val note = if (m.idHex == group.adminId) "Admin" else if (!saved) "Not in your contacts" else null
+                        MemberRow(known[m.idHex] ?: repo.nameOf(m.idHex), note) {
+                            if (!saved) {
                                 TextButton(onClick = { toast(repo.addMemberAsContact(m.idHex) ?: "Added to your contacts") }) {
-                                    Text("Add contact", fontSize = 13.sp)
+                                    Text("Save", fontSize = 14.sp)
                                 }
                             }
                             if (admin) {
                                 TextButton(onClick = { removeTarget = m.idHex }) {
-                                    Text("Remove", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                                    Text("Remove", fontSize = 14.sp, color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -1965,7 +1971,6 @@ private fun MembersDialog(repo: Repository, group: Group, onDismiss: () -> Unit)
                         Text(
                             "Only the admin can add or remove people.",
                             fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 8.dp),
                         )
                     }
@@ -1975,19 +1980,14 @@ private fun MembersDialog(repo: Repository, group: Group, onDismiss: () -> Unit)
         confirmButton = {
             if (adding) {
                 TextButton(onClick = { adding = false }) { Text("Back") }
-            } else if (admin && group.members.size < Group.MAX_OTHERS) {
-                TextButton(onClick = { adding = true }) { Text("Add member") }
             } else {
                 TextButton(onClick = onDismiss) { Text("Close") }
             }
         },
-        dismissButton = if (adding || !(admin && group.members.size < Group.MAX_OTHERS)) null else {
-            { TextButton(onClick = onDismiss) { Text("Close") } }
-        },
     )
 
     removeTarget?.let { id ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { removeTarget = null },
             title = { Text("Remove ${repo.nameOf(id)}?") },
             text = { Text("They are taken out of the group and can no longer read new messages.") },
@@ -2008,7 +2008,7 @@ private fun NewGroupDialog(repo: Repository, onDismiss: () -> Unit, onCreated: (
     val contacts by repo.contacts.collectAsState()
     var name by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<String>()) }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text("New group") },
         text = {
@@ -2071,7 +2071,7 @@ private fun RestoreDialog(repo: Repository, onDismiss: () -> Unit) {
     var fileText by remember { mutableStateOf("") } // from a chosen file; may be large
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Restore from backup") },
         text = {
@@ -2221,7 +2221,7 @@ private fun NewListDialog(choices: List<Pair<String, String>> = emptyList(), onC
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(setOf<String>()) }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text("New list") },
         text = {
@@ -2277,7 +2277,7 @@ private fun ChatOptionsDialog(repo: Repository, chatId: String, title: String, o
     val pinContext = LocalContext.current
     val pinHaptic = LocalHapticFeedback.current
     var newList by remember { mutableStateOf(false) }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -2321,7 +2321,15 @@ private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String
         TextButton(onClick = { open = true }) {
             Text(if (muted) "Muted  ⋮" else "⋮", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        // a lighter, rounded card, so the menu does not melt into the chat behind it
+        val scheme = MaterialTheme.colorScheme
+        val card = scheme.surfaceContainerHighest
+        MaterialTheme(
+            colorScheme = scheme.copy(surface = card, surfaceTint = card, surfaceContainer = card),
+            shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(18.dp)),
+        ) {
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }
+        }) {
             DropdownMenuItem(text = { Text(if (muted) "Unmute notifications" else "Mute notifications") }, onClick = {
                 open = false
                 onMute()
@@ -2525,7 +2533,7 @@ private fun rememberNearbyWifiPermission(): (() -> Unit) -> Unit {
     }
 
     if (switchesOff.isNotEmpty()) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = {
                 switchesOff = emptyList()
                 pending = null
@@ -2862,7 +2870,7 @@ private fun Bubble(
                         var askCancel by remember { mutableStateOf(false) }
                         TextButton(onClick = { askCancel = true }) { Text("Cancel") }
                         if (askCancel) {
-                            AlertDialog(
+                            AppDialog(
                                 onDismissRequest = { askCancel = false },
                                 title = { Text("Cancel this file?") },
                                 text = { Text(if (outgoing) "It will stop for everyone who has not received it yet." else "The part that arrived is removed.") },
@@ -2914,7 +2922,7 @@ private fun ReactionStrip(mine: String?, onReact: (String) -> Unit) {
         }
     }
     if (more) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { more = false },
             title = { Text("React") },
             text = {
@@ -3101,7 +3109,7 @@ private fun MessageActionBar(
     }
 
     if (confirmDelete) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete message?") },
             text = { Text("Choose who it is removed for.") },
@@ -3172,7 +3180,7 @@ private fun ForwardDialog(repo: Repository, msg: Msg, onDismiss: () -> Unit) {
         onDismiss()
     }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (msg.fid != null) "Forward file to" else "Forward to") },
         text = {
@@ -3348,7 +3356,7 @@ private val guideTopics = listOf(
     GuideTopic(
         "Send files",
         listOf(
-            "In any chat tap the paperclip, then pick a photo, video, PDF or any file. There is no size limit.",
+            "In any chat tap the paper clip inside the message box, choose Photo, Video, Audio or File (PDF or anything else), then pick it. There is no size limit.",
             "For a video larger than 720p you can choose: 720p (small and fast), 1080p HD, or Original. The smaller copy is made on your phone, without internet, and plays on more phones. It keeps going if you tap Hide, leave the chat or switch to another app, shows its progress in a notification, and sends by itself. Swiping the app away does not cancel it: if the phone stops the app, the video starts again from the beginning when OFFGRID is running again. Only Cancel video, or deleting the app's data, drops it. Open plays a video inside the app, with seek and speed.",
             "The first time, allow the nearby permissions. Turn on Wi-Fi and Bluetooth (and Location on older phones). Wi-Fi does not need to be connected to a network. If something is off, the app tells you and opens the right settings page. When you come back, it carries on.",
             "One-to-one chat: the other person sees the file and taps Accept. Group chat: it reaches every member by itself, so they only need to open it. A member whose Wi-Fi, Bluetooth or permissions are off sees an Accept button instead.",
@@ -3520,7 +3528,7 @@ private fun SettingsScreen(repo: Repository, onGuide: () -> Unit, onTheme: () ->
     }
 
     if (confirmRestore) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { confirmRestore = false },
             title = { Text("Restore a backup?") },
             text = { Text("This replaces this phone's identity, contacts, groups and chats with those in the backup.") },
@@ -3614,7 +3622,7 @@ private fun FileLogView(repo: Repository, onBack: () -> Unit) {
         }
     }
     if (confirmClear) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear the log?") },
             confirmButton = { TextButton(onClick = { repo.clearFileLog(); text = repo.fileLogText(); confirmClear = false }) { Text("Clear") } },
@@ -3809,7 +3817,7 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
     }
 
     if (confirmSos) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { confirmSos = false },
             title = { Text("Send SOS?") },
             text = { Text("Everyone running OFFGRID within reach gets an alert with your location, if available.") },

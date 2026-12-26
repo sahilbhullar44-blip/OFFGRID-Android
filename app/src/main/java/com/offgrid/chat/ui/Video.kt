@@ -13,7 +13,6 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -123,7 +122,7 @@ fun rememberFileSender(repo: Repository, chatId: String): (Uri) -> Unit {
     val jobs by VideoJobs.jobs.collectAsState()
 
     choosing?.let { video ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { choosing = null },
             title = { Text("Send video") },
             text = {
@@ -147,7 +146,7 @@ fun rememberFileSender(repo: Repository, chatId: String): (Uri) -> Unit {
     }
     val mine = jobs.filter { it.chatId == chatId }
     if (!hidden) mine.firstOrNull()?.let { job ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { hidden = true },
             title = { Text("Making a smaller video") },
             text = {

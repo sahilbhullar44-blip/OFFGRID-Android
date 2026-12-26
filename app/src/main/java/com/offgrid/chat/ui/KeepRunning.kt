@@ -6,7 +6,6 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +26,7 @@ internal fun KeepRunningDialog(onDismiss: () -> Unit) {
             "1. App settings, Battery: choose Unrestricted.\n2. Battery, Background usage limits: keep OFFGRID out of sleeping apps."
         else -> "App settings, Battery: choose Unrestricted or Not optimised."
     }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text("Keep OFFGRID running") },
         text = {
