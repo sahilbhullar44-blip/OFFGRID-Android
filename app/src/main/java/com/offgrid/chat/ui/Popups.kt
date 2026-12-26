@@ -1,5 +1,14 @@
 package com.offgrid.chat.ui
 
+import android.view.Gravity
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.SideEffect
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,20 +67,21 @@ fun AppDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
 ) {
+    // read outside the popup: its own window does not report them reliably
+    val navigation = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val tallest = (LocalConfiguration.current.screenHeightDp * 0.8f).dp
     Dialog(onDismissRequest = onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        // the window covers the screen, so a tap above the card has to close it here
-        Box(
-            Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismissRequest),
-            contentAlignment = Alignment.BottomCenter,
+        // only as tall as the card, and placed at the bottom: nothing can end up below the screen
+        val view = LocalView.current
+        SideEffect { (view.parent as? DialogWindowProvider)?.window?.setGravity(Gravity.BOTTOM) }
+        val scheme = MaterialTheme.colorScheme
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = scheme.surfaceContainer,
+            contentColor = scheme.onSurface,
+            modifier = modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = navigation + 8.dp)
+                .heightIn(max = tallest),
         ) {
-            val scheme = MaterialTheme.colorScheme
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = scheme.surfaceContainer,
-                contentColor = scheme.onSurface,
-                modifier = modifier.fillMaxWidth().padding(8.dp)
-                    .clickable(remember { MutableInteractionSource() }, indication = null) {},
-            ) {
                 // fields and chips inside must stand out from the card
                 MaterialTheme(colorScheme = scheme.copy(surfaceVariant = scheme.surfaceContainerHighest)) {
                     Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 10.dp)) {
@@ -98,7 +108,6 @@ fun AppDialog(
                     }
                 }
             }
-        }
     }
 }
 

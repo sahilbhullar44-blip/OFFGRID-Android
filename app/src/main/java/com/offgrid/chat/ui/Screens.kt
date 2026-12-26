@@ -1953,7 +1953,7 @@ private fun MembersDialog(repo: Repository, group: Group, onDismiss: () -> Unit)
                     MemberRow("You", if (admin) "Admin" else null)
                     group.members.forEach { m ->
                         val saved = contacts.any { it.idHex == m.idHex }
-                        val note = if (m.idHex == group.adminId) "Admin" else if (!saved) "Not in your contacts" else null
+                        val note = if (m.idHex == group.adminId) "Admin" else if (!saved) "Not saved" else null
                         MemberRow(known[m.idHex] ?: repo.nameOf(m.idHex), note) {
                             if (!saved) {
                                 TextButton(onClick = { toast(repo.addMemberAsContact(m.idHex) ?: "Added to your contacts") }) {
