@@ -1,5 +1,6 @@
 package com.offgrid.chat.ui
 
+import androidx.compose.material3.CircularProgressIndicator
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -2708,6 +2709,9 @@ private fun Bubble(
         }
         val bare = !msg.deleted && msg.fid != null && preview != null
         var bigPreview by remember(msg.id) { mutableStateOf(false) }
+        var askCancel by remember(msg.id) { mutableStateOf(false) }
+        val moving = !msg.deleted && msg.fid != null && onFile != null &&
+            (msg.fstate == FileState.WAITING || msg.fstate == FileState.SENDING || msg.fstate == FileState.RECEIVING)
         Box(
             Modifier
                 .widthIn(max = 280.dp)
@@ -2762,6 +2766,12 @@ private fun Bubble(
                                 Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(RoundedCornerShape(8.dp))
                                     .background(Color.Black.copy(alpha = 0.4f)).padding(horizontal = 4.dp, vertical = 1.dp),
                             ) { MetaRow(Color.White, Color(0xFF9BE7FF)) }
+                            if (moving) {
+                                TransferButton(
+                                    progress = if (msg.fstate == FileState.WAITING) 0 else progress,
+                                    modifier = Modifier.align(Alignment.Center),
+                                ) { if (selecting) onTap?.invoke() else askCancel = true }
+                            }
                         }
                         Spacer(Modifier.height(6.dp))
                     }
@@ -2846,49 +2856,97 @@ private fun Bubble(
         if (msg.fid != null && !msg.deleted && onFile != null) {
             val label = when (msg.fstate) {
                 FileState.OFFER -> "Wants to send you this file"
-                FileState.WAITING -> if (detail != null) "Sending in the background · $detail" else "Waiting for them to be nearby…"
-                FileState.SENDING -> if (detail != null) "Sending · $detail" else "Sending" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
-                FileState.RECEIVING -> "Receiving" + (progress?.let { " $it%" } ?: "…") + " keep both phones close"
+                FileState.WAITING -> if (detail != null) "Sending · $detail" else "Waiting for them…"
+                FileState.SENDING -> if (detail != null) "Sending · $detail" else "Sending" + (progress?.let { " $it%" } ?: "…")
+                FileState.RECEIVING -> "Receiving" + (progress?.let { " $it%" } ?: "…")
                 FileState.DONE -> if (outgoing) (detail ?: "Sent") else "Received"
                 FileState.DECLINED -> if (outgoing) "Declined" else "Not downloaded"
                 FileState.CANCELLED -> "Cancelled by the sender"
                 else -> if (outgoing) "Cancelled" else "Not downloaded"
             }
-            Text(
-                label + " · " + formatSize(msg.fsize),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-            )
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    label + " · " + formatSize(msg.fsize),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false).padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+                // without a picture there is nothing to put the ✕ on, so it sits beside the line
+                if (moving && preview == null) {
+                    Box(
+                        Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { if (selecting) onTap?.invoke() else askCancel = true }
+                            .semantics { contentDescription = "Cancel" },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("✕", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 when (msg.fstate) {
                     FileState.OFFER -> {
-                        TextButton(onClick = { onFile(msg, "accept") }) { Text("Accept") }
-                        TextButton(onClick = { onFile(msg, "decline") }) { Text("Decline") }
+                        FilePill("Accept") { onFile(msg, "accept") }
+                        FilePill("Decline") { onFile(msg, "decline") }
                     }
-                    FileState.WAITING, FileState.SENDING, FileState.RECEIVING -> {
-                        var askCancel by remember { mutableStateOf(false) }
-                        TextButton(onClick = { askCancel = true }) { Text("Cancel") }
-                        if (askCancel) {
-                            AppDialog(
-                                onDismissRequest = { askCancel = false },
-                                title = { Text("Cancel this file?") },
-                                text = { Text(if (outgoing) "It will stop for everyone who has not received it yet." else "The part that arrived is removed.") },
-                                confirmButton = { TextButton(onClick = { askCancel = false; onFile(msg, "cancel") }) { Text("Cancel file") } },
-                                dismissButton = { TextButton(onClick = { askCancel = false }) { Text("Keep") } },
-                            )
-                        }
-                    }
+                    FileState.WAITING, FileState.SENDING, FileState.RECEIVING, FileState.CANCELLED -> Unit
                     FileState.DONE -> if (!outgoing || msg.fpath != null) {
-                        TextButton(onClick = { onFile(msg, "open") }) { Text("Open") }
-                        TextButton(onClick = { onFile(msg, "save") }) { Text("Save") }
+                        FilePill("Open") { onFile(msg, "open") }
+                        FilePill("Save") { onFile(msg, "save") }
                     }
-                    FileState.CANCELLED -> Unit
-                    else -> if (!outgoing) TextButton(onClick = { onFile(msg, "accept") }) { Text("Download") }
+                    else -> if (!outgoing) FilePill("Download") { onFile(msg, "accept") }
                 }
+            }
+            if (askCancel && moving) {
+                AppDialog(
+                    onDismissRequest = { askCancel = false },
+                    title = { Text("Cancel this file?") },
+                    text = { Text(if (outgoing) "It will stop for everyone who has not received it yet." else "The part that arrived is removed.") },
+                    confirmButton = { TextButton(onClick = { askCancel = false; onFile(msg, "cancel") }) { Text("Cancel file") } },
+                    dismissButton = { TextButton(onClick = { askCancel = false }) { Text("Keep") } },
+                )
             }
         }
     }
+}
+
+/** The round ✕ on a picture or video that is still moving, with its progress as a ring around it. */
+@Composable
+private fun TransferButton(progress: Int?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "Cancel" },
+        contentAlignment = Alignment.Center,
+    ) {
+        val ring = Modifier.size(46.dp)
+        val track = Color.White.copy(alpha = 0.3f)
+        if (progress == null) {
+            CircularProgressIndicator(modifier = ring, color = Color.White, strokeWidth = 3.dp, trackColor = track)
+        } else {
+            CircularProgressIndicator(
+                progress = { progress / 100f },
+                modifier = ring,
+                color = Color.White,
+                strokeWidth = 3.dp,
+                trackColor = track,
+            )
+        }
+        Text("✕", color = Color.White, fontSize = 18.sp)
+    }
+}
+
+/** A small button under a file: Open, Save, Accept and the like. */
+@Composable
+private fun FilePill(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
 }
 
 private val moreEmojis = listOf(
@@ -3278,7 +3336,7 @@ private val guideTopics = listOf(
             "Chats are kept in a database on your phone. It needs no internet. After an update, older chats are moved into it by themselves.",
             "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. It changes only your phone.",
             "Chats show a date line between days: Today, Yesterday, the weekday for the last week, then the date. While you scroll, the day of the messages on top stays visible.",
-            "Me shows your name and short ID, your QR code, Scan a contact, Copy my code as text, Send SOS and the app Version.",
+            "Me shows your name and short ID, a card with your QR code, Scan a contact and Copy code, the Send SOS card and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
         ),
     ),
@@ -3307,7 +3365,7 @@ private val guideTopics = listOf(
             "Chats, then the \"nearby\" count: lists phones in range that run OFFGRID. Tap a name to message them. They get a message request.",
             "While OFFGRID is open on screen it searches for people at full speed, so nearby phones show up within seconds. In the background it searches more gently to save battery.",
             "Message requests: when someone not in your contacts writes to you, open the request and tap Accept or Block.",
-            "QR code: in Me, show your code. A friend taps + at the top right, then Scan QR. Or use Copy my code as text and paste it there on their phone.",
+            "QR code: in Me, show your code. A friend taps + at the top right, then Scan QR. Or use Copy code and paste it there on their phone.",
             "Both phones need each other as contacts before they can chat after the first message request.",
         ),
     ),
@@ -3348,7 +3406,7 @@ private val guideTopics = listOf(
             "A big file takes a moment to get ready after you tap Send, Forward or Paste; you can keep using the app. A copied file stays in the Paste bar until it is sent or you tap X.",
             "Deleting a message or chat whose file is still waiting or moving also stops that transfer.",
             "Edit: change your own text message within 15 minutes of sending. The old message shows in the Edit message bar above the box and the cursor is at the end of the text. Change it and tap Save (X cancels). Shows an edited tag. It never shows on a file, or on a message someone else sent.",
-            "Delete for everyone: removes your own text message for both of you and shows This message was deleted. Works for 24 hours. A file has only Delete for me; to stop one that is still going, tap Cancel.",
+            "Delete for everyone: removes your own text message for both of you and shows This message was deleted. Works for 24 hours. A file has only Delete for me; to stop one that is still going, tap the ✕ on the picture or video, or beside its status line.",
             "Delete for me: removes a message only on your phone.",
             "Edit and Delete for everyone need the other person to have the latest version of the app, and to be in range or reachable by relay.",
         ),
@@ -3759,49 +3817,82 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
         repo.sendSos()
     }
 
-    Box(Modifier.fillMaxSize()) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(name, fontSize = 22.sp, fontWeight = FontWeight.Medium)
-        Text(
-            "ID " + repo.identity.idHex.take(8),
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(24.dp))
-        Box(Modifier.size(248.dp).clip(RoundedCornerShape(12.dp)).background(Color.White).padding(16.dp)) {
-            QrCode(card, Modifier.fillMaxSize())
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Others scan this to add you.",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(16.dp))
-        Button(onClick = onScan) { Text("Scan a contact") }
-        TextButton(onClick = {
-            clipboard.setText(AnnotatedString(card))
-            Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
-        }) { Text("Copy my code as text") }
-
-        Spacer(Modifier.height(32.dp))
-        OutlinedButton(
-            onClick = { confirmSos = true },
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-        ) { Text("Send SOS") }
-        if (sosAt > 0) {
+        Box(
+            Modifier.size(84.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
-                "SOS sent at " + formatTime(sosAt),
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
+                name.trim().take(1).uppercase().ifEmpty { "?" },
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Medium,
             )
         }
+        Spacer(Modifier.height(10.dp))
+        Text(name, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "ID " + repo.identity.idHex.take(8),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(20.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // the code stays black on white in every theme, so that any camera can read it
+            Box(Modifier.size(220.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) {
+                QrCode(card, Modifier.fillMaxSize())
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Others scan this to add you.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = onScan, modifier = Modifier.weight(1f)) { Text("Scan a contact") }
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(card))
+                        Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Copy code") }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Emergency", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (sosAt > 0) "SOS sent at " + formatTime(sosAt) else "Alerts everyone within reach",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Button(
+                onClick = { confirmSos = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) { Text("Send SOS") }
+        }
+
+        Spacer(Modifier.height(20.dp))
         val version = remember {
             try {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -3812,8 +3903,6 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
         if (version.isNotEmpty()) {
             Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-    }
-
     }
 
     if (confirmSos) {
