@@ -1,5 +1,6 @@
 package com.offgrid.chat.ui
 
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.CircularProgressIndicator
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
@@ -3336,7 +3337,7 @@ private val guideTopics = listOf(
             "Chats are kept in a database on your phone. It needs no internet. After an update, older chats are moved into it by themselves.",
             "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. It changes only your phone.",
             "Chats show a date line between days: Today, Yesterday, the weekday for the last week, then the date. While you scroll, the day of the messages on top stays visible.",
-            "Me shows your name and short ID, a card with your QR code, Scan and Copy code, the Send SOS card and the app Version.",
+            "Me shows your name (Edit changes it; people who already added you still see the old one) and short ID, a card with your QR code, Scan and Copy code, the Send SOS card and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
         ),
     ),
@@ -3813,6 +3814,8 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
     val context = LocalContext.current
     val card = remember(name) { repo.myCard() }
     var confirmSos by remember { mutableStateOf(false) }
+    // null while the name is not being edited
+    var newName by remember { mutableStateOf<String?>(null) }
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         repo.sendSos()
     }
@@ -3838,6 +3841,7 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
                 Text(name, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("ID " + repo.identity.idHex.take(8), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            TextButton(onClick = { newName = name }) { Text("Edit") }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -3904,6 +3908,31 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
         if (version.isNotEmpty()) {
             Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+
+    newName?.let { typed ->
+        AppDialog(
+            onDismissRequest = { newName = null },
+            title = { Text("Your name") },
+            text = {
+                OutlinedTextField(
+                    value = typed,
+                    onValueChange = { newName = it.take(24) },
+                    singleLine = true,
+                    supportingText = { Text("People who already added you still see the old name.") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        repo.setName(typed)
+                        newName = null
+                    },
+                    enabled = typed.isNotBlank(),
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { newName = null }) { Text("Cancel") } },
+        )
     }
 
     if (confirmSos) {
