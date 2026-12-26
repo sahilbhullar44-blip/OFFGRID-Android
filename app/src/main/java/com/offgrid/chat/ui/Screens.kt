@@ -2328,17 +2328,17 @@ private fun ChatMenu(muted: Boolean, onMute: () -> Unit, items: List<Pair<String
             colorScheme = scheme.copy(surface = card, surfaceTint = card, surfaceContainer = card),
             shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(18.dp)),
         ) {
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }
-        }) {
-            DropdownMenuItem(text = { Text(if (muted) "Unmute notifications" else "Mute notifications") }, onClick = {
-                open = false
-                onMute()
-            })
-            items.forEach { (label, action) ->
-                DropdownMenuItem(text = { Text(label) }, onClick = {
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text(if (muted) "Unmute notifications" else "Mute notifications") }, onClick = {
                     open = false
-                    action()
+                    onMute()
                 })
+                items.forEach { (label, action) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                        open = false
+                        action()
+                    })
+                }
             }
         }
     }
