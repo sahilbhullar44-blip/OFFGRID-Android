@@ -3336,7 +3336,7 @@ private val guideTopics = listOf(
             "Chats are kept in a database on your phone. It needs no internet. After an update, older chats are moved into it by themselves.",
             "Settings, then Theme opens a page with a preview. App theme follows the phone or stays Light or Dark. Colour changes buttons, your message bubbles and the bottom bar circle. Chat theme changes the background of open chats. It changes only your phone.",
             "Chats show a date line between days: Today, Yesterday, the weekday for the last week, then the date. While you scroll, the day of the messages on top stays visible.",
-            "Me shows your name and short ID, a card with your QR code, Scan a contact and Copy code, the Send SOS card and the app Version.",
+            "Me shows your name and short ID, a card with your QR code, Scan and Copy code, the Send SOS card and the app Version.",
             "Back (the button or the swipe gesture) goes to the screen you came from, one step at a time. For example Settings, then How to use, then Back returns to Settings. From the Chats tab, Back leaves the app.",
         ),
     ),
@@ -3818,36 +3818,36 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            Modifier.size(84.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                name.trim().take(1).uppercase().ifEmpty { "?" },
-                color = MaterialTheme.colorScheme.onPrimary,
-                fontSize = 34.sp,
-                fontWeight = FontWeight.Medium,
-            )
+        // picture beside the name, so that the whole page fits without scrolling
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    name.trim().take(1).uppercase().ifEmpty { "?" },
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text(name, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("ID " + repo.identity.idHex.take(8), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        Spacer(Modifier.height(10.dp))
-        Text(name, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        Text(
-            "ID " + repo.identity.idHex.take(8),
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(14.dp))
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // the code stays black on white in every theme, so that any camera can read it
-            Box(Modifier.size(220.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) {
+            Box(Modifier.size(210.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) {
                 QrCode(card, Modifier.fillMaxSize())
             }
             Spacer(Modifier.height(10.dp))
@@ -3858,18 +3858,18 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
             )
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onScan, modifier = Modifier.weight(1f)) { Text("Scan a contact") }
+                Button(onClick = onScan, modifier = Modifier.weight(1f)) { Text("Scan", maxLines = 1) }
                 OutlinedButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(card))
                         Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
                     },
                     modifier = Modifier.weight(1f),
-                ) { Text("Copy code") }
+                ) { Text("Copy code", maxLines = 1) }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp),
@@ -3878,8 +3878,9 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Emergency", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    if (sosAt > 0) "SOS sent at " + formatTime(sosAt) else "Alerts everyone within reach",
+                    if (sosAt > 0) "SOS sent at " + formatTime(sosAt) else "Alert people nearby",
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -3892,7 +3893,7 @@ private fun MeScreen(repo: Repository, onScan: () -> Unit) {
             ) { Text("Send SOS") }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(12.dp))
         val version = remember {
             try {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
